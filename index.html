@@ -1379,7 +1379,7 @@ void main(){
   // defaults: the values this page was tuned to; settings the page didn't have before take FLUID_DISC's values
   const DEF = { Discres: 1280, Timestep: 0.01, Pressureiter: 60, Vorticity: 1, Forcescale: 0.184, Turbulence: 2.03, Noiseperiod: 3.08,      // the artist's settings (20 Dec); Wind Velocity removed (the artist)
     Dissipation: 1, Flowspeed: 0.06, Partres: 512, Particlespeed: 1, Lifespan: 2000, Partsize: 0.15, Partbright: 1,
-    Dissipationden: 1, Deninject: 10, Denscale: 20, Forceinscale: 100, Forceinbias: 0, Emitmix: 0, Emitspeed: 0, Denmix: 0, Emitvelocity: 1, Centerpull: 0, Flowfeedback: 0.99, Fluidmomentum: 1, Iceamb: 0.315, Icerefl: 1, Iceproj: 1,
+    Dissipationden: 1, Deninject: 10, Denscale: 20, Forceinscale: 35, Forceinbias: 0, Emitmix: 0, Emitspeed: 0, Denmix: 0, Emitvelocity: 1, Centerpull: 0, Flowfeedback: 0.99, Fluidmomentum: 1, Iceamb: 0.315, Icerefl: 1, Iceproj: 1,
     TurbulenceExpr: false, ShowDensity: false };
   const KEY = 'rinkFluidParams';
   let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) {}
