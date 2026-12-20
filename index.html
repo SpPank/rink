@@ -1377,14 +1377,16 @@ void main(){
 (function () {
   if (!renderer.capabilities.isWebGL2 || !renderer.extensions.get('EXT_color_buffer_float')) { console.warn('fluid: needs WebGL2 + float targets'); return; }
   // defaults: the values this page was tuned to; settings the page didn't have before take FLUID_DISC's values
-  const DEF = { Discres: 2048, Timestep: 0.01, Pressureiter: 60, Vorticity: 1, Forcescale: 1, Turbulence: 1, Noiseperiod: 1,      // the artist's settings (20 Dec); Wind Velocity removed (the artist)
-    Dissipation: 0.99, Flowspeed: 0.06, Partres: 512, Particlespeed: 1, Lifespan: 2000, Partsize: 0.15, Partbright: 1,
-    Dissipationden: 1, Deninject: 10, Denscale: 20, Forceinscale: 35, Forceinbias: 0, Emitmix: 0, Emitspeed: 0, Denmix: 0, Emitvelocity: 1, Centerpull: 0, Flowfeedback: 0.99, Fluidmomentum: 1, Iceamb: 0.315, Icerefl: 1, Iceproj: 1,
+  const DEF = { Discres: 2048, Timestep: 0.01, Pressureiter: 60, Vorticity: 0.1, Forcescale: 0.5, Turbulence: 1.5, Noiseperiod: 1,      // the artist's settings (20 Dec, the max settings); Wind Velocity removed (the artist)
+    Dissipation: 1, Flowspeed: 0.06, Partres: 640, Particlespeed: 1, Lifespan: 1000, Partsize: 0.15, Partbright: 0.5,
+    Dissipationden: 1, Deninject: 20, Denscale: 20, Forceinscale: 75, Forceinbias: 0, Emitmix: 0, Emitspeed: 0, Denmix: 0, Emitvelocity: 1, Centerpull: 0.05, Flowfeedback: 0.9, Fluidmomentum: 1, Iceamb: 0.33, Icerefl: 1, Iceproj: 1,
     TurbulenceExpr: false, ShowDensity: false };
   const KEY = 'rinkFluidParams';
   let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) {}
-  Object.assign(DEF, {"Discres":2048,"Timestep":0.01,"Pressureiter":60,"Vorticity":0.532,"Forcescale":1,"Turbulence":1,"Noiseperiod":1,"Dissipation":0.99,"Flowspeed":0.1,"Partres":400,"Particlespeed":1.2,"Lifespan":2000,"Partsize":0.15,"Partbright":0.35,"Dissipationden":1,"Deninject":10,"Denscale":20,"Forceinscale":35,"Forceinbias":0,"Emitmix":0,"Emitspeed":0,"Denmix":0,"Emitvelocity":1,"Centerpull":0.05,"Flowfeedback":0.99,"Fluidmomentum":1,"Iceamb":0.315,"Icerefl":1,"Iceproj":2,"TurbulenceExpr":false,"ShowDensity":false});      // the published defaults: the settings the page was tuned to
+  Object.assign(DEF, {"Discres":2048,"Timestep":0.01,"Pressureiter":60,"Vorticity":0.1,"Forcescale":0.5,"Turbulence":1.5,"Noiseperiod":1,"Dissipation":1,"Flowspeed":0.06,"Partres":640,"Particlespeed":1,"Lifespan":1000,"Partsize":0.15,"Partbright":0.5,"Dissipationden":1,"Deninject":20,"Denscale":20,"Forceinscale":75,"Forceinbias":0,"Emitmix":0,"Emitspeed":0,"Denmix":0,"Emitvelocity":1,"Centerpull":0.05,"Flowfeedback":0.9,"Fluidmomentum":1,"Iceamb":0.33,"Icerefl":1,"Iceproj":1,"TurbulenceExpr":false,"ShowDensity":false});      // the published defaults: the settings the page was tuned to
   const FD = Object.assign({}, DEF, saved);
+  FD.TurbulenceExpr = false;      // Turbulence has no expression button any more: a saved one is ignored
+  Object.assign(FD, { Emitmix: 0, Emitspeed: 0, Denmix: 0, Emitvelocity: 1 });     // emitter settings: off, and no longer in the panel (the artist)
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(FD)); } catch (e) {} };
   let NX = FD.Discres, NY = NX / 2;            // fluid grid (Fluid Res): one cell = 2 pi / NX
   let PW = FD.Partres, PH = Math.max(2, Math.round(FD.Partres / 2)), K = 16;   // particles (Particle Res: cols x cols/2) and trail samples
@@ -1402,7 +1404,12 @@ void main(){
     UF.uFlow.value = FD.Flowspeed; UF.uPS.value = FD.Particlespeed; UF.uLife.value = FD.Lifespan; UF.uEmit.value = FD.Emitmix; UF.uFin.value = FD.Forceinscale;
     UF.uFbias.value = FD.Forceinbias; UF.uEvel.value = FD.Emitvelocity; UF.uEboost.value = FD.Emitspeed; UF.uDdis.value = FD.Dissipationden; UF.uDinj.value = FD.Deninject;
     UF.uDscale.value = FD.Denscale; UF.uDmix.value = FD.Denmix; UF.uRes.value = NX; UF.uCpull.value = FD.Centerpull; UF.uFfb.value = FD.Flowfeedback; UF.uFmom.value = FD.Fluidmomentum;
-    if (mTrail) mTrail.uniforms.uBright.value = FD.Partbright * TRAIL_GAIN * Math.pow(Math.max(16, FD.Partres) / PW, 1.5);
+    // Particle Size (stored as Partbright): the trails' width in floor-picture pixels. Up to 1 px they are 1 px lines dimmed
+    // by the size (a thinner line covers that share of the pixel); above 1 px they are strips that wide at full brightness.
+    // (automatic quality raises the working size as it lowers Particle Res: effSize)
+    if (mTrail) { const sz = effSize();
+      mTrail.uniforms.uBright.value = Math.min(1, sz) * TRAIL_GAIN;
+      mTrail.uniforms.uW.value = Math.max(1, sz); if (trails) { trails.visible = sz <= 1; strips.visible = sz > 1; } }
     if (floor.material.uniforms) { const fu = floor.material.uniforms; fu.uShowDen.value = FD.ShowDensity ? 1 : 0; fu.uDenGain.value = FD.Flowspeed; if (fu.uIceAmb) { fu.uIceAmb.value = FD.Iceamb; fu.uIceRefl.value = FD.Icerefl; fu.uIceProj.value = FD.Iceproj; } }
   }
 
@@ -1616,16 +1623,17 @@ void main(){ if(!inRink(vUv)){ o = vec4(0.0); return; }
     src = mix(src, max(src, lum), clamp(uDmix, 0.0, 1.0)); }
   den = clamp(den*uDdis + src*uDinj*uTS, 0.0, 4.0); o = vec4(den, 0.0, 0.0, 1.0); }`, { uDen: tex(), uVel: tex(), uT, uSk, uNSk, uSilIn });
 
-  // ---- automatic quality: when the frame rate stays under 18 fps the costly (coloured) settings are stepped down, one step at a
-  // time, and stepped back up once it is steadily over 24. The panel keeps showing your settings; these are the working values.
-  // Each step keeps the look: the fluid's motion and every particle carry over (nothing restarts), fewer particles draw brighter
-  // so the ice stays as bright, a coarser reflection is still a soft one.
-  //        pressure iterations x, reflection size (1 = half, 2 = quarter, 3 = eighth), particle res x, fluid res x
-  const QS = [[1, 1, 1, 1], [0.66, 2, 1, 1], [0.45, 3, 1, 1], [0.45, 3, 0.75, 1], [0.45, 3, 0.75, 0.75], [0.35, 3, 0.55, 0.5]];
+  // ---- automatic quality (the artist's rule): the defaults are the max settings; when the frame rate stays under 20 fps only Particle
+  // Res is stepped down, one step at a time (QN even steps from its setting to PRES_MIN), and stepped back up once the frame rate is
+  // steadily over 24. As the working Particle Res goes from the setting down to PRES_MIN, Particle Size goes from its setting
+  // (0.5) up to SIZE_AT_MIN (2). The panel keeps showing your settings; these are the working values. Every particle carries over.
+  const QN = 6, PRES_MIN = 64, AQ_LOW = 20, AQ_HIGH = 24, SIZE_AT_MIN = 2;
   let QL = 0;
-  const effP = () => Math.max(8, Math.round(FD.Pressureiter * QS[QL][0]));
-  const effGrid = () => Math.max(256, Math.round(FD.Discres * QS[QL][3] / 128) * 128);
-  const effPart = () => Math.max(64, Math.round(FD.Partres * QS[QL][2] / 8) * 8);
+  const effP = () => FD.Pressureiter;
+  const effGrid = () => Math.max(256, Math.round(FD.Discres / 128) * 128);
+  const effPart = () => Math.max(PRES_MIN, Math.round((FD.Partres - (FD.Partres - PRES_MIN) * QL / QN) / 8) * 8);
+  const effSize = () => { const s = Math.max(0, FD.Partbright), span = FD.Partres - PRES_MIN;
+    return span > 0 && s < SIZE_AT_MIN ? s + (SIZE_AT_MIN - s) * (FD.Partres - effPart()) / span : s; };
   const mCopy = mat(`uniform sampler2D uS; void main(){ o = texture(uS, vUv); }`, { uS: tex() });
   let tForce, tVel, tCurl, tVort, tDiv, tGrad, vR, vW, pR, pW, dR, dW;
   function buildGrid() {          // Fluid Res: the solver's grid (the velocity and dye carry over, resampled to the new grid)
@@ -1653,7 +1661,7 @@ vec2 spawn(uint id, uint salt, out int who){
   }
   return anywhere(id, salt + 101u);
 }`;
-  let mPos, mCol, mTrail, trails, tg, sR, sW, cR, cW, tHist, head = 0;
+  let mPos, mCol, mTrail, trails, tg, strips, sg, sR, sW, cR, cW, tHist, head = 0;
   const tScene = new THREE.Scene();
   const mHist = mat(`uniform sampler2D uS; uniform int uOff; void main(){ o = texelFetch(uS, ivec2(gl_FragCoord.xy) - ivec2(0, uOff), 0); }`, { uS: tex(), uOff: { value: 0 } });
   // copies particles over to a new particle grid: same grid position, same particle; new places are born at the next step
@@ -1665,6 +1673,7 @@ void main(){ ivec2 ip = ivec2(gl_FragCoord.xy); int s = 0, y = ip.y; if(uMode ==
     const old = sR ? { s: sR, c: cR, h: tHist, w: PW, hh: PH } : null;
     [sW, cW].forEach((t) => t && t.dispose()); if (!old) [sR, cR, tHist].forEach((t) => t && t.dispose());
     [mPos, mCol, mTrail].forEach((m) => m && m.dispose()); if (tg) tg.dispose(); if (trails) tScene.remove(trails);
+    if (sg) sg.dispose(); if (strips) tScene.remove(strips);
     PW = effPart(); PH = Math.max(2, Math.round(PW / 2));
     mPos = mat(SPAWN() + `uniform sampler2D uS, uVel, uForce;
 void main(){ ivec2 ip = ivec2(gl_FragCoord.xy); uint id = uint(ip.y)*${PW}u + uint(ip.x);
@@ -1697,9 +1706,9 @@ void main(){ ivec2 ip = ivec2(gl_FragCoord.xy); uint id = uint(ip.y)*${PW}u + ui
     } else head = 0;
     mTrail = new THREE.RawShaderMaterial({
       transparent: true, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false,
-      uniforms: { uHist: { value: tHist.texture }, uCol: { value: null }, uHead: { value: 0 }, uBright: { value: FD.Partbright * TRAIL_GAIN } },
+      uniforms: { uHist: { value: tHist.texture }, uCol: { value: null }, uHead: { value: 0 }, uBright: { value: FD.Partbright * TRAIL_GAIN }, uW: { value: 1 } },
       vertexShader: (GL3 ? '' : '#version 300 es\n') + `precision highp float; precision highp int; precision highp sampler2D;
-in vec3 position; uniform sampler2D uHist, uCol; uniform int uHead; uniform float uBright; out vec3 vC;
+in vec3 position; uniform sampler2D uHist, uCol; uniform int uHead; uniform float uBright, uW; out vec3 vC;
 const float RP[8] = float[8](0.0, 0.05914973, 0.20558375, 0.3401015, 0.4822335, 0.62690353, 0.79949236, 1.0);
 const vec4 RC[8] = vec4[8](vec4(0.0,0.22000015,1.5,0.514), vec4(0.14499998,0.50125,1.0,0.5), vec4(0.435,0.7175,1.0,0.7717391),
   vec4(0.663,0.8315,1.0,1.0), vec4(0.98373336,1.0,0.939,1.0), vec4(1.0,0.9458,0.729,1.0), vec4(1.0,0.49999994,0.0,0.529), vec4(1.0,0.0,0.0,0.0));
@@ -1712,7 +1721,10 @@ void main(){
   int end = int(position.x + 0.5); vec2 q = end == 0 ? a.xy : b.xy;
   vec4 c = ramp(float(k + end)/float(${K - 1}));
   vC = ok ? c.rgb*c.a*texelFetch(uCol, ivec2(pid % ${PW}, pid / ${PW}), 0).rgb*uBright : vec3(0.0);
-  gl_Position = ok ? vec4(q*2.0 - 1.0, 0.0, 1.0) : vec4(9.0, 9.0, 9.0, 1.0);
+  // strips (position.y = -1 / +1): widened sideways to uW pixels of the ${TW} x ${TH} floor picture; the lines have y = 0
+  vec2 PX = vec2(${TW}.0, ${TH}.0), d = (b.xy - a.xy)*PX; d = dot(d, d) > 1e-12 ? normalize(d) : vec2(1.0, 0.0);
+  vec2 off = vec2(-d.y, d.x)*position.y*0.5*uW*2.0/PX;
+  gl_Position = ok ? vec4(q*2.0 - 1.0 + off, 0.0, 1.0) : vec4(9.0, 9.0, 9.0, 1.0);
 }`,
       fragmentShader: (GL3 ? '' : '#version 300 es\n') + 'precision highp float; in vec3 vC; out vec4 o; void main(){ o = vec4(vC, 1.0); }',
     });
@@ -1720,6 +1732,10 @@ void main(){
     tg = new THREE.InstancedBufferGeometry(); tg.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0], 3));
     tg.instanceCount = PW * PH * (K - 1); tg._maxInstanceCount = tg.instanceCount;   // three r128 draws no instances without this (no instanced attributes)
     trails = new THREE.LineSegments(tg, mTrail); trails.frustumCulled = false; tScene.add(trails);
+    // the same trails as strips, for Particle Size above 1 px (two triangles per segment: x = which end, y = which side)
+    sg = new THREE.InstancedBufferGeometry(); sg.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, -1, 0, 1, 1, 0, 0, 1, 0], 3));
+    sg.instanceCount = tg.instanceCount; sg._maxInstanceCount = sg.instanceCount;
+    strips = new THREE.Mesh(sg, mTrail); strips.frustumCulled = false; strips.visible = false; tScene.add(strips);
     if (old) { mPos.uniforms.uInit.value = 0; mCol.uniforms.uInit.value = 0; }
     syncUniforms();
   }
@@ -1768,7 +1784,7 @@ void main(){
   gl_FragColor = vec4(min(c, vec3(1.0)), 1.0); }` });
   // the mirror picture for the ice: the scene seen from the camera reflected in the floor (floor hidden), at half size
   function iceReflection() {
-    const W = Math.max(64, renderer.domElement.width >> QS[QL][1]), Hh = Math.max(32, renderer.domElement.height >> QS[QL][1]);
+    const W = Math.max(64, renderer.domElement.width >> 1), Hh = Math.max(32, renderer.domElement.height >> 1);     // (half size; automatic quality leaves it)
     if (reflRT.width !== W || reflRT.height !== Hh) reflRT.setSize(W, Hh);
     camera.updateMatrixWorld(); reflCam.projectionMatrix.copy(camera.projectionMatrix); reflCam.projectionMatrixInverse.copy(camera.projectionMatrixInverse);
     reflCam.matrix.copy(camera.matrixWorld).premultiply(MIRROR); reflCam.matrixWorldNeedsUpdate = true; reflCam.updateMatrixWorld(true);
@@ -1818,7 +1834,7 @@ void main(){
   function step() {
     simT += STEP; frame++;
     lfo = Math.pow(Math.sin(2 * Math.PI * 0.01 * simT), 3);        // lfo1 (0.01 Hz) cubed by math7
-    const turb = FD.TurbulenceExpr ? exprVal.Turbulence() : FD.Turbulence;
+    const turb = FD.Turbulence;      // (its expression button was removed: the artist)
     uT.value.set(simT, frame, 0, turb);                          // psi() multiplies by (1 + Turbulence), as g_force does
     tB('grid'); pass(mForce, tForce);
     mInject.uniforms.uVel.value = vR.texture; mInject.uniforms.uForce.value = tForce.texture; pass(mInject, tVel);
@@ -1841,7 +1857,7 @@ void main(){
   }
   const AQ = { t0: null, low: 0, high: 0, last: -1e9, wait: 3, lastUp: -1e9 };
   function setQuality(l) {
-    QL = Math.max(0, Math.min(QS.length - 1, l));
+    QL = Math.max(0, Math.min(QN, l));
     if (effGrid() !== NX) buildGrid();
     if (effPart() !== PW) buildParticles();
     syncUniforms();
@@ -1850,8 +1866,8 @@ void main(){
     if (AQ.t0 === null) AQ.t0 = t;
     if (t - AQ.t0 < 5000 || document.hidden || !dt) return;          // (the first seconds, while everything warms up, don't count)
     const fps = window.__fluidFpsOverride || fpsEma;
-    AQ.low = fps < 18 ? AQ.low + dt : 0; AQ.high = fps > 24 ? AQ.high + dt : 0;
-    if (AQ.low > 1.5 && QL < QS.length - 1 && t - AQ.last > 1500) {
+    AQ.low = fps < AQ_LOW ? AQ.low + dt : 0; AQ.high = fps > AQ_HIGH ? AQ.high + dt : 0;
+    if (AQ.low > 1.5 && QL < QN && effPart() > PRES_MIN && t - AQ.last > 1500) {
       if (t - AQ.lastUp < 8000) AQ.wait = Math.min(60, AQ.wait * 2);   // it had only just stepped back up: wait longer next time
       setQuality(QL + 1); AQ.last = t; AQ.low = 0; AQ.high = 0;
     } else if (AQ.high > AQ.wait && QL > 0 && t - AQ.last > 3000) {
@@ -1881,14 +1897,13 @@ void main(){
   // ---- the panel: FLUID_DISC's Fluid page
   const ROWS = [   // name, label, slider min, max, step; kind: 'expr' (has an expression, as in the .toe), 'rebuild' (applied on release), 'off' (not connected)
     ['Discres', 'Fluid Res (solver)', 256, 2048, 256, 'rebuild'], ['Timestep', 'Time Step', 0, 0.1, 0.001], ['Pressureiter', 'Pressure Iterations', 1, 60, 1],
-    ['Vorticity', 'Vorticity', 0, 1, 0.001], ['Forcescale', 'Force Scale', 0, 1, 0.001], ['Turbulence', 'Turbulence', 0, 40, 0.01, 'expr', "1+abs(op('math7')['chan1']*2**5)"],
+    ['Vorticity', 'Vorticity', 0, 1, 0.001], ['Forcescale', 'Force Scale', 0, 1, 0.001], ['Turbulence', 'Turbulence', 0, 40, 0.01],
     ['Noiseperiod', 'Noise Period', 0.05, 4, 0.01],
     ['Dissipation', 'Dissipation', 0.9, 1, 0.0001], ['Flowspeed', 'Flow Speed (rad/s)', 0, 1, 0.01, undefined, undefined, 'Speed of the rink-wide current, which runs the way the optical-flow feedback has been carrying (also scales the curl noise, as in FLUID_DISC)'], ['Partres', 'Particle Res', 64, 640, 8, 'rebuild'],
-    ['Particlespeed', 'Particle Speed', 0, 4, 0.01], ['Lifespan', 'Lifespan (frames)', 10, 4000, 1], ['Partsize', 'Particle Size', 0, 1, 0.01, 'off'],
-    ['Partbright', 'Particle Brightness', 0, 4, 0.01], ['Dissipationden', 'Density Dissipation', 0.8, 1, 0.0001], ['Deninject', 'Density Injection', 0, 10, 0.01],
+    ['Particlespeed', 'Particle Speed', 0, 4, 0.01], ['Lifespan', 'Lifespan (frames)', 10, 4000, 1],
+    ['Partbright', 'Particle Size', 0, 6, 0.01, undefined, undefined, 'Width of the particle trails in pixels of the floor picture (below 1: thin lines, dimmer)'],['Dissipationden', 'Density Dissipation', 0.8, 1, 0.0001], ['Deninject', 'Density Injection', 0, 10, 0.01],
     ['Denscale', 'Density Pattern Scale', 0.5, 20, 0.1], ['Forceinscale', 'Force Input Gain (in1)', 0, 20, 0.1], ['Forceinbias', 'Force Input Bias', -1, 1, 0.01],
-    ['Emitmix', 'Emitter Share of Particles', 0, 1, 0.01], ['Emitspeed', 'Emitter Speed Boost', 0, 2, 0.01], ['Denmix', 'Density from Emitter (in2)', 0, 100, 0.1],
-    ['Emitvelocity', 'Emitter Velocity', 1, 20, 0.1], ['Centerpull', 'Center Pull (particles)', 0, 0.5, 0.005], ['Flowfeedback', 'Flow Feedback (fade)', 0, 0.99, 0.01], ['Fluidmomentum', 'Fluid Momentum (feedback)', 0, 2, 0.01, undefined, undefined, 'How much the fluid\'s own motion carries the feedback streaks (1 = at the fluid\'s speed, 0 = off)'],
+    ['Centerpull', 'Center Pull (particles)', 0, 0.5, 0.005], ['Flowfeedback', 'Flow Feedback (fade)', 0, 0.99, 0.01], ['Fluidmomentum', 'Fluid Momentum (feedback)', 0, 2, 0.01, undefined, undefined, 'How much the fluid\'s own motion carries the feedback streaks (1 = at the fluid\'s speed, 0 = off)'],
     ['Iceamb', 'Ice Light (rink)', 0, 1, 0.005], ['Icerefl', 'Ice Reflection', 0, 1, 0.01], ['Iceproj', 'Projection Brightness', 0, 4, 0.01]];
   const css = document.createElement('style');
   css.textContent = `#fdp{position:fixed;top:10px;right:10px;width:440px;max-height:calc(100vh - 150px);overflow:auto;background:transparent;color:#cfcfcf;font:12px/1 system-ui,Segoe UI,sans-serif;
@@ -1961,7 +1976,7 @@ void main(){
   cb.addEventListener('change', () => { FD.ShowDensity = cb.checked; syncUniforms(); save(); });
   ft.querySelector('.reset').addEventListener('click', () => {
     const rb = FD.Discres !== DEF.Discres, rp = FD.Partres !== DEF.Partres; Object.assign(FD, DEF);
-    ROWS.forEach(([n]) => ctl[n].set(FD[n], false)); ['Turbulence'].forEach((n) => { ctl[n].exBtn.classList.toggle('on', !!FD[n + 'Expr']); ctl[n].exRow.style.display = FD[n + 'Expr'] ? '' : 'none'; });
+    ROWS.forEach(([n]) => ctl[n].set(FD[n], false));
     cb.checked = FD.ShowDensity; if (rb) buildGrid(); if (rp) buildParticles(); syncUniforms(); try { localStorage.removeItem(KEY); } catch (e) {}
   });
   P_.querySelector('.hd').addEventListener('click', () => { P_.classList.toggle('closed'); P_.querySelector('.hd .min').innerHTML = P_.classList.contains('closed') ? '&#9656;' : '&#9662;'; });
@@ -1969,7 +1984,7 @@ void main(){
   // ---- colours: each slider that changes how much GPU work is done is coloured by that work's measured time per frame
   // (green: cheap ... red: expensive), with the time in its tooltip; the header shows the frame rate and the fluid's total
   const IMPACT = { Discres: ['grid', 'pressure', 'density'], Pressureiter: ['pressure'], Partres: ['particles'], Dissipationden: ['density'], Deninject: ['density'],
-                   Denscale: ['density'], Denmix: ['density'], Icerefl: ['reflection'] };
+                   Denscale: ['density'], Icerefl: ['reflection'] };
   const hdInfo = P_.querySelector('.hd span');
   const heat = (ms) => (ms < 0.5 ? '#4caf50' : ms < 1.5 ? '#9ccc65' : ms < 3 ? '#e6c84a' : ms < 6 ? '#f0913a' : '#e5533d');
   setInterval(() => {
@@ -1981,16 +1996,15 @@ void main(){
       if (!st) { r.style.boxShadow = 'inset 3px 0 0 transparent'; continue; }
       const ms = st.reduce((a, k) => a + COST[k], 0), c = heat(ms);
       r.style.boxShadow = 'inset 3px 0 0 ' + c; ctl[name].sl.style.accentColor = c; ctl[name].num.style.boxShadow = 'inset 0 -2px 0 ' + c;
-      const now = QL ? { Discres: effGrid(), Pressureiter: effP(), Partres: PW, Icerefl: 'reflection at 1/' + (1 << QS[QL][1]) + ' size' }[name] : undefined;
+      const now = QL ? { Partres: PW }[name] : undefined;
       r.title = label + ': about ' + ms.toFixed(1) + ' ms of GPU time per frame' + (st.includes('density') && !FD.ShowDensity && name !== 'Discres' ? ' (density is off)' : '') + (now !== undefined ? ' \u2014 running at ' + now + ' for now, to keep the frame rate up' : '');
     }
     const dl = cb.parentElement; dl.style.boxShadow = 'inset 3px 0 0 ' + heat(COST.density); dl.style.paddingLeft = '6px';
     dl.title = 'Density: about ' + COST.density.toFixed(1) + ' ms of GPU time per frame';
   }, 500);
   // expression parameters show their live value, as TD does
-  setInterval(() => { for (const n of ['Turbulence']) if (FD[n + 'Expr']) ctl[n].set(exprVal[n](), false); }, 100);
 
-  window.__fluid = { FD, DEF, get forceTex() { return tForce.texture; }, get silTex() { return silRaw.texture; }, get flowTex() { return uFlowIn.value; }, get ambRT() { return ambB; }, get trailTex() { return tFloor.texture; }, cost: COST, get fps() { return fpsEma; }, get quality() { return QL; }, setQuality, get frame() { return frame; }, get skaters() { return uNSk.value; }, get grid() { return [NX, NY]; }, get parts() { return [PW, PH]; },
+  window.__fluid = { FD, DEF, get forceTex() { return tForce.texture; }, get silTex() { return silRaw.texture; }, get flowTex() { return uFlowIn.value; }, get ambRT() { return ambB; }, get trailTex() { return tFloor.texture; }, cost: COST, get fps() { return fpsEma; }, get quality() { return QL; }, setQuality, get frame() { return frame; }, get skaters() { return uNSk.value; }, get grid() { return [NX, NY]; }, get parts() { return [PW, PH]; }, get size() { return effSize(); },
     particles: () => { const b = new Float32Array(PW * PH * 4); renderer.readRenderTargetPixels(sR, 0, 0, PW, PH, b); return b; },
     skaterList: () => skP.slice(0, uNSk.value).map(v => [v.x, v.y, v.z, v.w]) };
 })();
