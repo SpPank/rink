@@ -438,11 +438,17 @@ void main(){
 
   // ---------- crowd (plan feet, y up; clockwise from above)
   function groupOf(i) { const s = S[i], L = s.lead >= 0 ? s.lead : i; return S.map((o, j) => j).filter((j) => j === L || S[j].lead === L); }
+  // a partner of skater i who has been picked up (ragdoll), or undefined
+  // (or, for someone without a partner, the skater standing in as one: S[i].standFor, set by ragStandIn)
+  const ragMateOf = (i) => {
+    if (isGrouped(i)) { const m = groupOf(i).find((j) => j !== i && S[j].mode === 'rag'); if (m !== undefined) return m; }
+    const f = S[i].standFor; return f >= 0 && S[f].mode === 'rag' ? f : undefined;
+  };
   const isGrouped = (i) => S[i].lead >= 0 || S.some((o) => o.lead === i);
   const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), smooth = (u) => u * u * (3 - 2 * u);
   const atBoardsWith = (o) => o.restWith >= 0 && S[o.restWith].mode === 'rest';
   // someone the crowd has to go round rather than flow with
-  const stopped = (o) => o.mode === 'fall' || o.mode === 'rag' || (o.mode === 'rest' && o.st >= 1) || (o.kin && !o.kinMove) || (o.mode === 'help' && o.st === 1) || (atBoardsWith(o) && S[o.restWith].st >= 1);
+  const stopped = (o) => o.mode === 'fall' || o.mode === 'rag' || o.carrying >= 0 || o.steadyT > 0 || (o.mode === 'rest' && o.st >= 1) || (o.kin && !o.kinMove) || (o.mode === 'help' && o.st === 1) || (atBoardsWith(o) && S[o.restWith].st >= 1);
   // how far round the rink someone is (feet along a middle lane, clockwise), to tell who is coming up behind whom
   const RN = 18, LAPN = 120 + 2 * Math.PI * RN;
   function trackU(x, y) {
@@ -464,8 +470,10 @@ void main(){
       if (s.careful > 0) want *= 0.6;                                     // shaken after a fall, or just let go of the boards
       let ax = 0, ay = 0, avx = 0, avy = 0, nb = 0;
       const mate = (j) => (s.lead >= 0 && (j === s.lead || S[j].lead === s.lead)) || S[j].lead === i;
+      // (no keeping their distance from the one they're holding: catching, carrying, setting down, steadying, or rushing under)
+      const holding = s.mode === 'rag' ? -1 : (s.carrying >= 0 ? s.carrying : s.steadyT > 0 ? (s.steadyOf >= 0 ? s.steadyOf : s.steadyBy) : (ragMateOf(i) ?? -1));
       for (let j = 0; j < S.length; j++) {
-        if (j === i) continue; const o = S[j], rx = o.x - s.x, ry = o.y - s.y, r = Math.hypot(rx, ry);
+        if (j === i || j === holding) continue; const o = S[j], rx = o.x - s.x, ry = o.y - s.y, r = Math.hypot(rx, ry);
         if (mate(j)) { if (r < 1.6 && r > 1e-3) { ax -= rx / r * 12 * (1.6 - r); ay -= ry / r * 12 * (1.6 - r); } continue; }
         if (r > P.see) continue;
         if (helpO && j === s.helpT) continue;                             // going to them on purpose
@@ -503,16 +511,24 @@ void main(){
       }
       let tau = P.tau;
       const waiting = isGrouped(i) && groupOf(i).some((j) => S[j].mode === 'fall');
+      // a partner picked up: worried, they drop what they're doing and rush to stand under them (the artist), and stay that way a
+      // while after (so they hurry over to help if their partner is dropped)
+      const rm = s.mode === 'rag' ? undefined : ragMateOf(i);
+      if (rm !== undefined) { if (s.mode === 'rest' || s.mode === 'cling') { s.mode = 'skate'; s.st = 0; } s.worried = 8; }
+      else if (s.worried > 0) s.worried -= dt;
       if (s.mode === 'fall') { dvx = 0; dvy = 0; tau = s.st === 0 ? 1.2 : (s.fallKind === 'prone' && s.st === 1 ? 0.8 : 0.45); }
       else if (s.mode === 'rest' && s.st === 1) { dvx = 0; dvy = 0; tau = 0.6; }
-      else if (helpO || waiting) {                                        // someone went down: pull up beside them
-        const o = helpO || S[groupOf(i).find((k) => S[k].mode === 'fall')]; let gx = o.x, gy = o.y, stop = 2.7;
-        if (helpO) {                                                      // a passer-by stops at their side, level with the shoulders, on the side away from the boards
-          const fo = frame(o.x, o.y), sg = -o.hy * fo.ox + o.hx * fo.oy < 0 ? 1 : -1, fw = o.fallKind === 'prone' ? 1.3 : 0.4;
-          gx += -o.hy * sg * 2.6 + o.hx * fw; gy += o.hx * sg * 2.6 + o.hy * fw; stop = 0;
-        }
+      else if ((s.carrying >= 0 && S[s.carrying].mode === 'rag') || s.steadyT > 0 || s.wipeT > 0) { dvx = 0; dvy = 0; tau = 0.35; if (s.carrying >= 0 || s.steadyT > 0) { ax = 0; ay = 0; tau = 0.12; } }   // carrying their partner, steadying / being steadied, or wiping their knees
+      else if (rm !== undefined) {                                        // under the one being held, as close as they can get
+        const o = S[rm], rx = o.x - s.x, ry = o.y - s.y, r = Math.hypot(rx, ry) || 1, g = Math.min(12, Math.max(0, r - 2.2) * 2);
+        dvx = rx / r * g; dvy = ry / r * g; tau = 0.35;
+      }
+      else if (helpO || waiting) {                                        // someone went down: pull up in front of them
+        // (the artist) face to face with them: past their feet if they're sitting, past their head if they're lying face down
+        const o = helpO || S[groupOf(i).find((k) => S[k].mode === 'fall')], fw = o.fallKind === 'prone' ? 4.9 : 3.6;
+        const gx = o.x + o.hx * fw, gy = o.y + o.hy * fw, stop = 0;
         const rx = gx - s.x, ry = gy - s.y, r = Math.hypot(rx, ry) || 1;
-        if (!helpO || r < 14) { const g = Math.min(7, Math.max(0, r - stop) * 1.3); dvx = rx / r * g; dvy = ry / r * g; tau = 0.5; }
+        if (!helpO || r < 14) { const g = Math.min(s.worried > 0 ? 12 : 7, Math.max(0, r - stop) * 1.3); dvx = rx / r * g; dvy = ry / r * g; tau = s.worried > 0 ? 0.35 : 0.5; }   // (a worried partner hurries)
         if (helpO && r < 0.9) s.st = 1;
       }
       // speeding up comes in pulses, as the legs push (s.thr, read off the animation); slowing down and steering are direct
@@ -614,7 +630,7 @@ void main(){
   }
   // who is standing by a fallen skater with a hand out: the passer-by who stopped, or a partner
   function offerer(i) {
-    const s = S[i]; let best = -1, bd = 4.8;
+    const s = S[i]; let best = -1, bd = 6.2;
     S.forEach((o, k) => {
       if (k === i || o.mode === 'fall') return;
       if (!((o.mode === 'help' && o.helpT === i && o.st === 1) || (isGrouped(i) && groupOf(i).includes(k)))) return;
@@ -622,11 +638,12 @@ void main(){
     });
     return best;
   }
+  const WIPE = 1.6;                 // seconds spent brushing off the knees once back up (the artist)
   function startFall(s, i, kind) {
     // two ways down. 'prone': the film's beginner pitches forward and ends up flat on his stomach (0:56, 2:14); 'sit': sits down backwards
     s.mode = 'fall'; s.st = 0; s.fallKind = kind || (rnd() < 0.55 ? 'prone' : 'sit');
     s.fdur = s.fallKind === 'prone' ? [0.8, 0.5, 2.0 + 2.0 * rnd(), 1.7, 1.0] : [0.75, 0.45, 1.6 + 2.2 * rnd(), 1.1, 1.0];
-    s.tm = s.fdur[0]; s.waited = 0; s.offered = false; s.by = -1; s.hw = 0;
+    s.tm = s.fdur[0]; s.waited = 0; s.waitMax = 8; s.daze = null; s.offered = false; s.by = -1; s.hw = 0;
     callHelper(i);
   }
   function startRest(s, i) {
@@ -634,11 +651,34 @@ void main(){
     s.mode = 'rest'; s.st = 0; s.tm = 0; s.restKind = pairLead || rnd() < 0.5 ? 'forearms' : 'hands';      // forearms flat on the boards (film 0:29, 0:33), or hands on top
     if (pairLead) { const o = S[S.findIndex((q) => q.lead === i)]; o.restWith = i; o.along = (rnd() < 0.5 ? 1 : -1) * 2.3; o.side = 0.15; o.kissT = undefined; }   // the partner comes too
   }
+  // skating into someone lying on the ice (fallen, or a ragdoll that's landed): within about a foot of their body (pelvis to
+  // head, on the ice) while moving faster than 4 ft/s. Not the partner or helper who stopped by them on purpose, nor anyone
+  // watching their step (just up again, or hurrying to a partner); and at most one trip every 12 s, so it stays an accident
+  // rather than a pile-up (the rate of falls was right as it was)
+  let lastTrip = -1e9;
+  function trips(s, i) {
+    if (Math.hypot(s.vx, s.vy) < 4 || s.careful > 0 || s.worried > 0 || simT - lastTrip < 12) return false;
+    for (let k = 0; k < S.length; k++) {
+      const o = S[k]; if (k === i || (isGrouped(i) && groupOf(i).includes(k)) || (s.mode === 'help' && s.helpT === k)) continue;
+      let ax, ay, bx, by;
+      if (o.mode === 'fall' && o.st >= 1 && o.st <= 3) { const jo = J[k]; ax = o.x + jo.pel.x * FT; ay = o.y - jo.pel.z * FT; bx = o.x + jo.headc.x * FT; by = o.y - jo.headc.z * FT; }
+      else if (o.mode === 'rag') { const r = RAGS.find((q) => q.i === k); if (!r || r.state !== 'down') continue; ax = r.P[0] * FT; ay = -r.P[2] * FT; bx = r.P[9] * FT; by = -r.P[11] * FT; }
+      else continue;
+      const ex = bx - ax, ey = by - ay, L2 = ex * ex + ey * ey || 1e-6, u = clamp(((s.x - ax) * ex + (s.y - ay) * ey) / L2, 0, 1);
+      if (Math.hypot(s.x - ax - ex * u, s.y - ay - ey * u) < 1.0) { lastTrip = simT; return true; }
+    }
+    return false;
+  }
   function events(dt) {
     let resting = S.filter((s) => s.mode === 'rest').length;
     S.forEach((s, i) => {
       if (s.careful > 0) s.careful -= dt;
       if (s.mode === 'rag') return;                  // picked up: the ragdoll runs them
+      if (s.steadyT > 0) { s.steadyT -= dt; if (s.steadyT <= 0) { s.steadyT = 0; s.steadyOf = -1; s.steadyBy = -1; } }   // steadying someone just set down
+      if (s.wipeT > 0) s.wipeT = Math.max(0, s.wipeT - dt);                                              // brushing off their knees
+      if (s.carrying >= 0 && S[s.carrying].mode !== 'rag') s.carrying = -1;
+      if (s.mode === 'skate' && (s.carrying >= 0 || s.worried > 0 || s.steadyT > 0 || s.wipeT > 0) && !s.kin) return;    // busy with their partner: no break, no wandering off
+      if (s.mode === 'skate' && !s.kin && trips(s, i)) { ragTrip(i); return; }
       if (s.restWith >= 0) {                         // at the boards with a partner: stand close, and now and then lean in for a kiss (film 0:32)
         const L = S[s.restWith];
         if (L.mode !== 'rest') { s.restWith = -1; s.kiss = false; s.side = s.side0; s.along = s.along0; }
@@ -664,11 +704,11 @@ void main(){
         if (s.tm <= 0) {
           if (s.st === 2) {                          // on the floor: wait for the one who is coming, then for their hand
             const h = s.helper >= 0 ? S[s.helper] : null;
-            if (h && h.mode === 'help' && h.helpT === i && h.st === 0 && s.waited < 8) { s.waited += dt; return; }
+            if (h && h.mode === 'help' && h.helpT === i && h.st === 0 && s.waited < s.waitMax) { s.waited += dt; return; }
             if (s.by >= 0 && !s.offered) { s.offered = true; s.tm = 0.8; return; }
           }
           s.st++;
-          if (s.st >= 5) { s.mode = 'skate'; s.st = 0; s.dv = -0.4; s.careful = 6 + 4 * rnd(); s.helper = -1; s.by = -1; }   // up again, shaken: careful for a bit
+          if (s.st >= 5) { s.mode = 'skate'; s.st = 0; s.dv = -0.4; s.careful = 6 + 4 * rnd(); s.helper = -1; s.by = -1; s.wipeT = WIPE; }   // up again, shaken: brushes off their knees, careful for a bit
           else s.tm = s.fdur[s.st];
         }
       } else if (s.mode === 'rest') {
@@ -679,8 +719,8 @@ void main(){
         else if (s.st === 1) { s.tm -= dt; if (s.tm <= 0) { s.mode = 'skate'; s.st = 0; s.careful = 4 + 3 * rnd(); } }   // lets go, wobbly at first
       } else if (s.mode === 'help') {
         const fi = s.helpT, o = S[fi];
-        if (!o || o.mode !== 'fall' || o.helper !== i) { s.mode = 'skate'; s.st = 0; s.helpT = -1; }           // they're up: carry on
-        else if (s.st === 0) { const past = behind(o, s); if (past > 6 && past < LAPN / 2) { s.mode = 'skate'; s.helpT = -1; callHelper(fi); } }   // went past: someone else stops
+        if (!o || o.mode !== 'fall' || o.helper !== i) { s.mode = 'skate'; s.st = 0; s.helpT = -1; s.stay = false; }   // they're up: carry on
+        else if (s.st === 0 && !s.stay) { const past = behind(o, s); if (past > 6 && past < LAPN / 2) { s.mode = 'skate'; s.helpT = -1; callHelper(fi); } }   // went past: someone else stops
       }
     });
     for (const hd of HOLD) {
@@ -939,18 +979,66 @@ void main(){
     // on hands and knees, on the way back up
     allfours: poseW(1.2, 0.2, -0.5, [[0.1, -1, 0.1], [0, 0.2, -1], [-0.1, -1, 0.1], [0, 0.2, -1]], [[0.08, -1, 0.12], [0, -1, 0.05], [-0.08, -1, 0.12], [0, -1, 0.05]]),
   };
+  // coming round after a ragdoll landing (the artist's storyboard): face down (1), pushing up on the hands (2), over onto the side,
+  // legs bent, propped on an arm (3-5), sitting leaning back on the hands (6-7), one hand going up to the head (8), holding
+  // the forehead, head bowed, the other arm still propped behind (9-10); then sitting a while before getting up. All facing the feet (the way they'll sit), so
+  // the face-down poses are turned round (yawPi): blending from them to sitting passes through lying on the side
+  // each pose given in the sitting frame (x left, y up, z toward the feet): the pelvis by where its spine (y) and front (z)
+  // point, the chest and head turned on it, and every limb bone's direction as it lies in that frame
+  const dzQ = new THREE.Quaternion(), dzM = new THREE.Matrix4(), dzV = new THREE.Vector3();
+  function dazeOf(spine, front, chest, head, legs, arms) {
+    const Y = new THREE.Vector3(...spine).normalize(), Z = new THREE.Vector3(...front); Z.addScaledVector(Y, -Z.dot(Y)).normalize();
+    const X = new THREE.Vector3().crossVectors(Y, Z), qP = new THREE.Quaternion().setFromRotationMatrix(dzM.makeBasis(X, Y, Z));
+    const qC = qP.clone().multiply(dzQ.set(chest[1], chest[2], chest[3], chest[0])), iP = qP.clone().invert(), iC = qC.clone().invert(), o = new Float32Array(NV);
+    o.set([qP.w, qP.x, qP.y, qP.z], 0); o.set(chest, 4); o.set(head, 8);
+    legs.forEach((v, k) => { dzV.set(...v).normalize().applyQuaternion(iP); o.set([dzV.x, dzV.y, dzV.z], 12 + 3 * k); });
+    arms.forEach((v, k) => { dzV.set(...v).normalize().applyQuaternion(iC); o.set([dzV.x, dzV.y, dzV.z], 24 + 3 * k); });
+    return o;
+  }
+  const DZ_LEGS_FLAT = [[0.07, -0.03, 1], [0.03, 0.02, 1], [-0.07, -0.03, 1], [-0.03, 0.02, 1]];
+  const DZ_KNEES_UP = [[0.15, 0.45, 0.88], [0.03, -0.5, 0.87], [-0.15, 0.45, 0.88], [-0.03, -0.5, 0.87]];
+  const DZ_PROP_L = [[0.2, -0.92, -0.35], [0.05, -0.99, -0.1]];                  // (her left arm propped behind her on the ice)
+  const DAZE = {
+    // 1: face down, head on the forearms
+    front: dazeOf([0, 0, -1], [0, -1, 0], qx(0.05), qx(0.15), DZ_LEGS_FLAT, [[-0.35, -0.25, -0.9], [0.75, -0.1, -0.65], [0.35, -0.25, -0.9], [-0.75, -0.1, -0.65]]),
+    // 2: pushing up on straight arms, chest off the ice, looking ahead
+    push: dazeOf([0, 0.6, -0.8], [0, -0.8, -0.6], qx(-0.2), qx(-0.2), DZ_LEGS_FLAT, [[-0.12, -0.75, -0.65], [-0.05, -0.8, -0.6], [0.12, -0.75, -0.65], [0.05, -0.8, -0.6]]),
+    // 3-5: over onto the left hip, propped on the arms, legs bent along the ice toward the feet
+    // (the pelvis lying on its side, the upper body bent up from the waist onto the arm)
+    side: dazeOf([0, 0.1, -0.99], [1, 0, 0], [Math.cos(0.4), 0, 0, Math.sin(0.4)], qx(0.05), [[0.4, -0.05, 0.92], [-0.2, -0.05, 0.98], [0.5, 0, 0.87], [-0.1, 0, 0.99]], [[0.3, -0.6, -0.74], [0.35, -0.45, -0.82], [0.55, -0.7, 0.3], [0.45, -0.85, 0.2]]),
+    // 6-7: sitting, leaning back on both hands, knees up
+    hands: dazeOf([0, 0.88, -0.47], [0, 0.47, 0.88], qx(0.1), qx(0.1), DZ_KNEES_UP, [...DZ_PROP_L, [-0.2, -0.92, -0.35], [-0.05, -0.99, -0.1]]),
+    // 8: the right hand going up to the head
+    up: dazeOf([0, 0.9, -0.42], [0, 0.42, 0.9], qx(0.1), qx(0.05), DZ_KNEES_UP, [...DZ_PROP_L, [-0.55, 0.15, 0.82], [0.35, 0.9, -0.25]]),
+    // 9-10: holding the forehead, head bowed
+    head: dazeOf([0, 0.92, -0.38], [0, 0.38, 0.92], qx(0.3), qx(0.45), DZ_KNEES_UP, [...DZ_PROP_L, [0.15, 0.2, 0.97], [0.35, 0.6, -0.72]]),
+  };
+  // getting up from sitting (the artist: no skates pointing backwards): a crouch with both skates planted under the hips, toes
+  // forward, leaning forward with the hands out in front (to the helper's hands, or for balance), then standing up from it
+  DAZE.crouch = dazeOf([0, 0.9, 0.42], [0, -0.42, 0.9], qx(0.15), qx(-0.15), [[0.18, 0.05, 0.98], [0.05, -0.97, -0.22], [-0.18, 0.05, 0.98], [-0.05, -0.97, -0.22]], [[0.25, -0.3, 0.92], [0.1, -0.1, 0.99], [-0.25, -0.3, 0.92], [-0.1, -0.1, 0.99]]);
+  // (seconds into the sitting stage, pose); after the last, held: then 3 s more before getting up (the artist)
+  const DAZE_SEQ = {
+    front: [[0, 'front'], [0.4, 'front'], [1.1, 'push'], [1.9, 'side'], [2.7, 'hands'], [3.0, 'hands'], [3.6, 'up'], [4.2, 'up'], [4.8, 'head']],
+    back: [[0, 'hands'], [0.9, 'hands'], [1.5, 'up'], [2.1, 'up'], [2.7, 'head']],
+  };
+  const DAZE_WAIT = 3;
+  function dazePose(s, p) {
+    const seq = DAZE_SEQ[s.daze], el = s.fdur[2] - s.tm; let k = 0; while (k < seq.length - 1 && seq[k + 1][0] <= el) k++;
+    if (k >= seq.length - 1) { p.set(DAZE[seq[k][1]]); return; }
+    const [t0, a] = seq[k], [t1, b] = seq[k + 1]; blend(DAZE[a], DAZE[b], smooth((el - t0) / Math.max(1e-3, t1 - t0)), p);
+  }
   function procedural(s, p, dt) {
     if (s.mode !== 'fall') return p;
     const st = s.st, u = st === 2 ? 1 : clamp(1 - s.tm / s.fdur[st], 0, 1), e = smooth(u), tmp = s.an.tmp, prone = s.fallKind === 'prone';
     const down = prone ? POSE.prone : POSE.sit, tip = prone ? POSE.pitch : POSE.wobble;
     if (st === 0) { blend(p, tip, Math.min(1, e * 1.6), p); const wb = Math.sin(simT * 15) * 0.25 * (1 - u); p[1] += wb; p[3] += wb * 0.5; }
     else if (st === 1) blend(tip, down, e, p);
-    else if (st === 2) p.set(down);
+    else if (st === 2) { if (s.daze) dazePose(s, p); else p.set(down); }
     else if (st === 3) {
-      if (!prone) blend(POSE.sit, POSE.kneel, e, p);
+      if (!prone) blend(s.daze ? DAZE.head : POSE.sit, DAZE.crouch, e, p);
       else if (u < 0.5) blend(POSE.prone, POSE.allfours, smooth(u * 2), p);                 // pushes up onto hands and knees...
       else blend(POSE.allfours, POSE.kneel, smooth(u * 2 - 1), p);                           // ...then gets one foot under
-    } else if (st === 4) { tmp.set(p); blend(POSE.kneel, tmp, e, p); }
+    } else if (st === 4) { tmp.set(p); blend(prone ? POSE.kneel : DAZE.crouch, tmp, e, p); }
     for (const o of [0, 4, 8]) { const n = Math.hypot(p[o], p[o + 1], p[o + 2], p[o + 3]) || 1; for (let j = 0; j < 4; j++) p[o + j] /= n; }
     return p;
   }
@@ -981,6 +1069,12 @@ void main(){
     // and waist: the legs stay where they are and the upper body folds forward
     s.restW += ((s.mode === 'rest' && s.st === 1 ? 1 : 0) - s.restW) * (1 - Math.exp(-dt / 0.5));
     const hb = s.restW * (s.restKind === 'forearms' ? 0.6 : 0.35) + 0.55 * s.bend + 0.4 * s.kissW;
+    // squatting (catching someone, setting them down): thighs forward toward level, shins sloping back; the hips sink with it
+    s.squatW = (s.squatW || 0) + ((s.squat || 0) - (s.squatW || 0)) * (1 - Math.exp(-dt / 0.06));
+    if (s.squatW > 1e-3) for (const [o, d] of [[12, [0.1, -0.35, 0.93]], [15, [0.02, -0.92, -0.38]], [18, [-0.1, -0.35, 0.93]], [21, [-0.02, -0.92, -0.38]]]) {
+      const w = s.squatW; let x = p[o] + (d[0] - p[o]) * w, y = p[o + 1] + (d[1] - p[o + 1]) * w, z = p[o + 2] + (d[2] - p[o + 2]) * w; const n = Math.hypot(x, y, z) || 1;
+      p[o] = x / n; p[o + 1] = y / n; p[o + 2] = z / n;
+    }
     if (hb > 1e-3) for (let o = 12; o < 24; o += 3) { const y = p[o + 1], z = p[o + 2], a = 0.6 * hb; p[o + 1] = y * Math.cos(a) + z * Math.sin(a); p[o + 2] = -y * Math.sin(a) + z * Math.cos(a); }
     eul.set(pitch, 0, roll, 'YXZ'); tq.setFromEuler(eul);
     j.qP.copy(j.qH).multiply(tq).multiply(qOf(p, 0, tq2)).multiply(tq2.setFromAxisAngle(XB, 0.6 * hb));
@@ -1006,13 +1100,16 @@ void main(){
     // stand on the floor: skates on it; when down, whatever is lowest (knees, seat, forearms, chest)
     let need = Math.min(j.ankL.y - ANKLE, j.ankR.y - ANKLE, j.kneeL.y - KNEE_R, j.kneeR.y - KNEE_R, -0.12 * sc);
     if (s.mode === 'fall') need = Math.min(need, j.elbL.y - 0.05, j.elbR.y - 0.05, j.wriL.y - 0.03, j.wriR.y - 0.03, j.shoL.y - 0.11, j.shoR.y - 0.11, j.neck.y - 0.13);
+    if (s.mode === 'fall' && s.daze) need = Math.min(need, j.pel.y - 0.11, j.hipL.y - 0.1, j.hipR.y - 0.1);       // (sitting: the seat on the ice)
     const hp = -need; s.hp += (hp - s.hp) * (1 - Math.exp(-dt / 0.05)); if (s.hp < hp) s.hp = Math.max(s.hp, hp - 0.01);
     j.base.set(0, s.hp, 0).addScaledVector(j.left, s.mode === 'fall' || s.kin ? 0 : s.sway);
     for (const nm of ['hipL', 'hipR', 'kneeL', 'kneeR', 'ankL', 'ankR', 'spine', 'neck', 'shoL', 'shoR', 'elbL', 'elbR', 'wriL', 'wriR', 'pel']) j[nm].add(j.base);
   }
   // where a skater has to be looking because of what they're doing: a skater's index, or [yaw, pitch], or null
   function mustLook(s, i) {
-    if (s.mode === 'rag') return [Math.sin(simT * 3.1 + i) * 0.9, 0.35];             // picked up: looking about, and down
+    if (s.mode === 'rag') { const r = RAGS.find((q) => q.i === i); return r && r.state === 'caught' ? r.catcher : [Math.sin(simT * 3.1 + i) * 0.9, 0.35]; }   // picked up: looking about, and down; caught: at the catcher
+    if (s.carrying >= 0) return s.carrying;
+    { const rm = ragMateOf(i); if (rm !== undefined) return rm; }                       // their partner picked up: eyes on them
     if (s.kin) { const hd = HOLD.find((h) => h.k && (h.a === i || h.b === i)); return hd ? (hd.a === i ? hd.b : hd.a) : null; }      // dancing: at each other
     if (s.mode === 'fall' && s.st >= 2) return s.by >= 0 ? s.by : [Math.sin(simT * 0.9 + i) * 0.8, s.fallKind === 'prone' ? -0.75 : 0.2];
     const fallen = S.findIndex((o) => o.mode === 'fall' && o.by === i && o.st >= 2); if (fallen >= 0) return fallen;
@@ -1043,7 +1140,7 @@ void main(){
       tv.set((o.x - s.x) / FT + oj.headc.x - j.headc.x, oj.headc.y - j.headc.y, -(o.y - s.y) / FT + oj.headc.z - j.headc.z).normalize();
       tq.copy(j.qC).invert(); tv.applyQuaternion(tq); lk.ty = Math.atan2(tv.x, tv.z); lk.tp = -Math.asin(clamp(tv.y, -1, 1));
     }
-    const ty = clamp(lk.ty, -1.3, 1.3), tp = clamp(lk.tp, s.mode === 'fall' ? -1.0 : -0.4, 0.5), kk = 1 - Math.exp(-dt / 0.11);
+    const ty = clamp(lk.ty, -1.3, 1.3), tp = clamp(lk.tp, s.mode === 'fall' || ragMateOf(i) !== undefined ? -1.0 : -0.4, 0.5), kk = 1 - Math.exp(-dt / 0.11);
     lk.yaw += (ty - lk.yaw) * kk; lk.pitch += (tp - lk.pitch) * kk; lk.w += (lk.tw - lk.w) * (1 - Math.exp(-dt / 0.12));
     eul.set(lk.pitch, lk.yaw, 0, 'YXZ'); tq.setFromEuler(eul); tq2.copy(j.qC).multiply(tq);
     j.qHd.slerp(tq2, clamp(lk.w, 0, 1));
@@ -1133,19 +1230,72 @@ void main(){
         const side = (W3(s, j.shoL, pw).x - s.x) * f.ox - (pw.z + s.y) * f.oy > 0 ? 'L' : 'R';                    // which shoulder is on the boards' side
         wp.set(s.x + f.ox * (d + 0.2) + j.fwd.x * 0.8, 3.55, -(s.y + f.oy * (d + 0.2)) + j.fwd.z * 0.8); armTo(s, j, side, wp, smooth(s.clT), 0);
       }
+      // back up after a fall: bent over, brushing off both knees with the hands (the artist)
+      if (s.wipeT > 0 && s.mode === 'skate') {
+        const w = smooth(Math.min(1, (WIPE - s.wipeT) / 0.3, s.wipeT / 0.3));
+        for (const [hs, ph] of [['L', 0], ['R', 1.7]]) {
+          W3(s, j['knee' + hs], pw); pw.x += j.fwd.x * 0.3; pw.z += j.fwd.z * 0.3; pw.y += 0.25 * Math.sin(simT * 15 + ph);
+          armTo(s, j, hs, pw, w, -0.2);
+        }
+      }
       // someone on the floor is offered a hand and takes it to get up
       if (s.mode === 'fall') {
         const on = s.by >= 0 && (s.st >= 3 || s.offered);
         s.hw = clamp(s.hw + (on ? dt : -dt) / 0.45, 0, 1);
-        if (s.by >= 0 && s.hw > 0.01) {
+        if (s.by >= 0 && s.hw > 0.01) {                // (the artist) face to face, both hands: each of the helper's hands takes the other's opposite one
           const H = S[s.by], jh = J[s.by], w = smooth(s.hw);
-          W3(H, jh.pel, pw); L3(s, pw, pw2); const hs = pw2.dot(j.left) > 0 ? 'L' : 'R';
-          W3(s, j.pel, pw); L3(H, pw, pw2); const hh = pw2.dot(jh.left) > 0 ? 'L' : 'R';
-          W3(H, jh['sho' + hh], pw); W3(s, j['sho' + hs], pw2); const dd = pw.distanceTo(pw2) || 1;
-          mid.copy(pw2).sub(pw).multiplyScalar(Math.min(1.75, 0.55 * dd) / dd).add(pw);                         // as far down as the helper's hand gets, toward the other's shoulder
-          armTo(H, jh, hh, mid, w, -0.3); armTo(s, j, hs, mid, w, -0.3);
+          for (const [hh, hs] of [['L', 'R'], ['R', 'L']]) {
+            W3(H, jh['sho' + hh], pw); W3(s, j['sho' + hs], pw2); const dd = pw.distanceTo(pw2) || 1;
+            mid.copy(pw2).sub(pw).multiplyScalar(Math.min(1.75, 0.55 * dd) / dd).add(pw);                       // as far down as the helper's hand gets, toward the other's shoulder
+            armTo(H, jh, hh, mid, w, -0.3); armTo(s, j, hs, mid, w, -0.3);
+          }
         }
       } else s.hw = 0;
+    });
+    // carrying a caught partner: one arm under their back, the other under their knees; setting them down, and steadying them
+    // a moment once they stand (the artist's storyboard 7-9): both hands at their waist
+    const waist = (pel, spine, hl, hr, out) => {            // (their waist's two sides, world feet: just below the ribs)
+      const lx = hl.x - hr.x, ly = hl.y - hr.y, lz = hl.z - hr.z, ln = Math.hypot(lx, ly, lz) || 1, wx = pel.x + (spine.x - pel.x) * 0.8, wy = pel.y + (spine.y - pel.y) * 0.8, wz = pel.z + (spine.z - pel.z) * 0.8;
+      out[0].set((wx + lx / ln * 0.13) * FT, (wy + ly / ln * 0.13) * FT, (wz + lz / ln * 0.13) * FT); out[1].set((wx - lx / ln * 0.13) * FT, (wy - ly / ln * 0.13) * FT, (wz - lz / ln * 0.13) * FT);
+    };
+    const WS = [new THREE.Vector3(), new THREE.Vector3()], wa = new THREE.Vector3(), wb = new THREE.Vector3(), wc = new THREE.Vector3(), wd = new THREE.Vector3();
+    const hipsWaist = (s, j, w) => {                         // this one's hands to the two sides of a waist: the nearer side for each
+      const sL = W3(s, j.shoL, new THREE.Vector3()), near = sL.distanceToSquared(WS[0]) < sL.distanceToSquared(WS[1]) ? 0 : 1;
+      armTo(s, j, 'L', WS[near], w, -0.3); armTo(s, j, 'R', WS[1 - near], w, -0.3);
+    };
+    S.forEach((s, i) => {
+      if (s.steadyT > 0 && s.steadyOf >= 0 && S[s.steadyOf].mode === 'skate') {
+        const o = S[s.steadyOf], jo = J[s.steadyOf];
+        waist(W3(o, jo.pel, wa).multiplyScalar(1 / FT), W3(o, jo.spine, wb).multiplyScalar(1 / FT), W3(o, jo.hipL, wc).multiplyScalar(1 / FT), W3(o, jo.hipR, wd).multiplyScalar(1 / FT), WS);
+        hipsWaist(s, J[i], Math.min(1, s.steadyT / 0.3)); return;   // (letting go over the last moment)
+      }
+      if (!(s.carrying >= 0)) return; const r = RAGS.find((q) => q.i === s.carrying); if (!r || r.state !== 'caught') return;
+      const j = J[i], P = r.P, sp = 3 * 1, nk = 3 * 2, kL = 3 * 6, kR = 3 * 7;
+      if (!r.carrying) {
+        const v = (k) => new THREE.Vector3(P[3 * k], P[3 * k + 1], P[3 * k + 2]);
+        waist(v(0), v(1), v(4), v(5), WS); hipsWaist(s, j, 1); return;
+      }
+      const back = r.cside < 0 ? 'R' : 'L', knees = back === 'L' ? 'R' : 'L';                 // (mirrored with the cradle: the arm on their head's side under the back)
+      armTo(s, j, back, new THREE.Vector3((P[sp] + P[nk]) / 2 * FT, (P[sp + 1] + P[nk + 1]) / 2 * FT, (P[sp + 2] + P[nk + 2]) / 2 * FT), 1, -0.3);
+      armTo(s, j, knees, new THREE.Vector3((P[kL] + P[kR]) / 2 * FT, (P[kL + 1] + P[kR + 1]) / 2 * FT, (P[kL + 2] + P[kR + 2]) / 2 * FT), 1, -0.3);
+    });
+    // a worried partner, once close, reaches up ready to catch the one being held (the artist's reference: arms up, one hand for
+    // under their back, the other for under their legs; the hand on the side their head is takes the back). The reach eases
+    // in and out, and keeps to where they last were once they've been let go
+    const wv = (o, jo, a, b, u, out) => out.set(o.x + (jo[a].x + (jo[b].x - jo[a].x) * u) * FT, (jo[a].y + (jo[b].y - jo[a].y) * u) * FT - 0.3, -o.y + (jo[a].z + (jo[b].z - jo[a].z) * u) * FT);
+    S.forEach((s, i) => {
+      if (s.mode === 'rag') { s.worryW = 0; return; }
+      const rm = ragMateOf(i), j = J[i];
+      const near = rm !== undefined && Math.hypot(S[rm].x - s.x, S[rm].y - s.y) < 7;
+      s.worryW = (s.worryW || 0) + ((near ? 1 : 0) - (s.worryW || 0)) * (1 - Math.exp(-dt / 0.3));
+      if (near) {
+        const o = S[rm], jo = J[rm]; s.worryB = s.worryB || new THREE.Vector3(); s.worryL = s.worryL || new THREE.Vector3();
+        wv(o, jo, 'spine', 'neck', 0.4, s.worryB); wv(o, jo, 'pel', 'kneeL', 0.6, s.worryL);          // under their upper back; under their thighs
+        const toHead = (jo.neck.x - jo.pel.x) * j.left.x + (jo.neck.z - jo.pel.z) * j.left.z;          // (head to this one's left or right)
+        s.worryBack = toHead >= 0 ? 'L' : 'R';
+      }
+      if (s.worryW < 0.02 || !s.worryB || s.mode === 'fall' || s.carrying >= 0) return;
+      armTo(s, j, s.worryBack, s.worryB, s.worryW, -0.3); armTo(s, j, s.worryBack === 'L' ? 'R' : 'L', s.worryL, s.worryW, -0.3);
     });
   }
 
@@ -1194,8 +1344,15 @@ void main(){
       // skate: flat-ish on the floor, toes out when the leg pushes out to the side
       const lat = tv2.copy(j['ank' + sd]).sub(j['hip' + sd]).dot(j.left) * (sd === 'L' ? 1 : -1), splay = clamp(0.12 + 1.6 * lat, 0, 0.85) * (sd === 'L' ? 1 : -1);
       // (lying on the stomach: the boot follows the shin and the toes point down at the floor)
-      up_.copy(j['knee' + sd]).sub(j['ank' + sd]).normalize().multiplyScalar(0.3 + 0.7 * s.lie).addScaledVector(Y, 0.7 * (1 - s.lie)).normalize();
-      fw_.copy(j.fwd).applyAxisAngle(Y, splay).lerp(DOWN, s.lie); fw_.addScaledVector(up_, -fw_.dot(up_));
+      // the boot's shaft follows the shin (a skate boot is stiff at the ankle: the blade at right angles to the shin) once the
+      // skate is off the ice (the artist); on the ice the ankle gives a little so the blade stays flat on it
+      // kneeling with the shin lying back on the ice (getting up from the front): the toe tucked down into the ice, never the
+      // skate pointing backwards (the artist)
+      const kx = j['ank' + sd].x - j['knee' + sd].x, ky = j['ank' + sd].y - j['knee' + sd].y, kz = j['ank' + sd].z - j['knee' + sd].z, kl = Math.hypot(kx, ky, kz) || 1;
+      const tuck = s.mode === 'fall' ? clamp(1 - Math.abs(ky / kl) / 0.7, 0, 1) * clamp(-(kx * j.fwd.x + kz * j.fwd.z) / kl / 0.3, 0, 1) : 0, toeDown = Math.max(s.lie, tuck);
+      { const off = clamp((j['ank' + sd].y - ANKLE - 0.04) / 0.2, 0, 1), sh = 0.3 + 0.7 * Math.max(s.lie, off, tuck);
+        up_.copy(j['knee' + sd]).sub(j['ank' + sd]).normalize().multiplyScalar(sh).addScaledVector(Y, 1 - sh).normalize(); }
+      fw_.copy(j.fwd).applyAxisAngle(Y, splay).lerp(DOWN, toeDown); fw_.addScaledVector(up_, -fw_.dot(up_));
       if (fw_.lengthSq() < 1e-4) fw_.copy(DOWN).addScaledVector(up_, -DOWN.dot(up_));
       fw_.normalize(); lf_.crossVectors(up_, fw_);
       tm4.makeBasis(lf_, up_, fw_); BQ[ft].setFromRotationMatrix(tm4); BO[ft].copy(j['ank' + sd]);
@@ -1270,9 +1427,10 @@ void main(){
         const tx = o.x + jo.headc.x * FT * s.kissW - s.x, ty = o.y - jo.headc.z * FT * s.kissW - s.y, r = Math.hypot(tx, ty) || 1;      // (for a kiss: toward their head, which is out over the boards)
         face = Math.atan2(ty / r + kb * f.oy, tx / r + kb * f.ox);
       }
+      { const rm = ragMateOf(i); if (face === null && rm !== undefined && Math.hypot(S[rm].x - s.x, S[rm].y - s.y) < 8 && !(s.carrying >= 0)) face = Math.atan2(S[rm].y - s.y, S[rm].x - s.x); }   // facing their partner up in the air
       if (face !== null) s.headOffT = wrap(face - Math.atan2(s.hy, s.hx));
       else if (!HOLD.some((h) => h.b === i && (h.ev === 'twirl' || h.ev === 'face'))) s.headOffT = 0;
-      s.bend += ((fallen ? 1 : 0) - s.bend) * (1 - Math.exp(-dt / 0.35));                        // bending down to them
+      s.bend += ((fallen || s.wipeT > 0.2 ? 1 : 0) - s.bend) * (1 - Math.exp(-dt / 0.25));           // bending down to them, or to brush off the knees
       const lying = s.mode === 'fall' && s.fallKind === 'prone' && (s.st === 2 || (s.st === 1 && s.tm < 0.3) || (s.st === 3 && s.tm > 0.5 * s.fdur[3]));
       s.lie += ((lying ? 1 : 0) - s.lie) * (1 - Math.exp(-dt / 0.2));
       pose3d(i, p, dt);
@@ -1318,8 +1476,8 @@ void main(){
   // strong), and a little nervous system choosing what to do. Held up, they kick and pedal and grab at the hand holding them,
   // tiring after a few seconds. Set down on their skates, they try to keep their balance (stand up over their feet) and, if
   // they find it, skate off carefully; if they tip too far, or are dropped, it's self-preservation: arms out to break the
-  // fall, then curled up with the arms over the head, and once they've stopped sliding they get up the usual way (a fall, with
-  // someone coming over to help). Units: metres, world axes (world feet / FT).
+  // fall, then curled up with the arms over the head, and once they've stopped sliding they get up: from their front the
+  // usual way, from their back by sitting up first (a fall, with someone coming over to help). Units: metres, world axes (world feet / FT).
   const RAG_N = ['pel', 'spine', 'neck', 'headc', 'hipL', 'hipR', 'kneeL', 'kneeR', 'ankL', 'ankR', 'shoL', 'shoR', 'elbL', 'elbR', 'wriL', 'wriR'];
   const RI = {}; RAG_N.forEach((n, k) => (RI[n] = k));
   const RAG_R = [0.12, 0.12, 0.1, 0.11, 0.1, 0.1, 0.06, 0.06, 0.05, 0.05, 0.08, 0.08, 0.05, 0.05, 0.04, 0.04];     // collision radius (m)
@@ -1332,12 +1490,13 @@ void main(){
     ...ragPairs([['spine', 'hipL'], ['spine', 'hipR'], ['spine', 'shoL'], ['spine', 'shoR'], ['pel', 'shoL'], ['pel', 'shoR'], ['hipL', 'shoL'], ['hipR', 'shoR'],
       ['hipL', 'shoR'], ['hipR', 'shoL'], ['pel', 'neck']], 1),
     ...ragPairs([['headc', 'spine'], ['headc', 'shoL'], ['headc', 'shoR']], 0.5)];
-  const RAG_H = 1 / 240, RAG_ITER = 8, BOARD_H = 1.07;     // physics step (s), constraint passes, boards' height (m)
+  const RAG_FALL_G = 5.0;          // falling once let go: slower than real gravity (9.81 m/s2), so the fall reads (the artist)
+  const RAG_H = 1 / 240, RAG_ITER = 8;     // physics step (s), constraint passes
   const RAGS = [];                                       // skaters being held, falling or still settling
   const rv = new THREE.Vector3(), rv2 = new THREE.Vector3(), rU = new THREE.Vector3(), rL = new THREE.Vector3(), rF = new THREE.Vector3(), rm4 = new THREE.Matrix4();
   const rP = (r, k, out) => out.set(r.P[3 * k], r.P[3 * k + 1], r.P[3 * k + 2]);
 
-  function ragStart(i, grab, tgt) {
+  function ragStart(i, grab, tgt, keep = 1 / 3) {          // keep: how much of their skating speed they carry in
     const s = S[i], j = J[i];
     let r = RAGS.find((q) => q.i === i);
     if (!r) {
@@ -1348,19 +1507,167 @@ void main(){
       }
       for (const o of S) if (o.mode === 'help' && o.helpT === i) { o.mode = 'skate'; o.st = 0; o.helpT = -1; }
       s.mode = 'rag'; s.kin = false; s.still = false; s.lie = 0; s.restWith = -1; s.kiss = false; s.helper = -1; s.by = -1; s.ragW = 0;
-      r = { i, P: new Float32Array(48), Q: new Float32Array(48), len: [], t: 0, acc: 0, panic: 1, still: 0 };
+      r = { i, P: new Float32Array(48), Q: new Float32Array(48), len: [], t: 0, acc: 0, panic: 1, still: 0, catcher: -1, standIn: -1 };
       // (a hand catching a moving skater gives with them: they keep a third of their speed, not enough to loop round it)
-      const bx = s.x / FT, bz = -s.y / FT, vx = s.vx / FT * RAG_H / 3, vz = -s.vy / FT * RAG_H / 3;
+      const bx = s.x / FT, bz = -s.y / FT, vx = s.vx / FT * RAG_H * keep, vz = -s.vy / FT * RAG_H * keep;
       RAG_N.forEach((n, k) => { const p = j[n]; r.P.set([bx + p.x, p.y, bz + p.z], 3 * k); r.Q.set([bx + p.x - vx, p.y, bz + p.z - vz], 3 * k); });
       r.len = RAG_LINKS.map(([a, b]) => rP(r, a, rv).distanceTo(rP(r, b, rv2)));
       r.hp0 = Math.max(0.6, j.pel.y);                    // standing pelvis height
       RAGS.push(r);
     }
-    r.grab = grab; r.state = 'held'; r.t = 0; r.panic = 1; r.still = 0; r.lost = false; r.steady = 0;
+    r.grab = grab; r.state = 'held'; r.t = 0; r.panic = 1; r.still = 0; r.lost = false; r.steady = 0; r.tripped = false;
+    // (the artist: picked up by an arm or a leg, the physics; by the torso or the head, an animation: a panic while held, then the
+    // butt-first fall, landing on the butt with one small bounce, on the belly, or in their partner's arms)
+    r.anim = ANIM_GRAB.has(grab);
+    if (r.anim) { const f = new THREE.Vector3(j.fwd.x, 0, j.fwd.z); if (s.mode === 'rag' && r.heldH) f.copy(r.heldH); r.heldH = f.lengthSq() > 1e-6 ? f.normalize() : f.set(1, 0, 0); r.Q.set(r.P); }
     r.tgt = tgt.clone(); r.tgt0 = tgt.clone();
     return r;
   }
-  function ragRelease(r) { r.grab = -1; r.state = 'air'; r.t = 0; }
+  const ANIM_GRAB = new Set([RI.pel, RI.spine, RI.neck, RI.headc, RI.hipL, RI.hipR, RI.shoL, RI.shoR]);
+  function ragRelease(r) {
+    if (r.anim) {                 // animated: thrown with the hand's speed (no more than 12 m/s), then the animated fall
+      const P = r.P, Q = r.Q, g = 3 * r.grab, v = [P[g] - Q[g], P[g + 1] - Q[g + 1], P[g + 2] - Q[g + 2]], n = Math.hypot(...v) / RAG_H;
+      r.av = n > 12 ? v.map((e) => e * 12 / n) : v; Q.set(P);
+      const c = ragCatcher(r); if (c >= 0) { ragCatch(r, c); return; }
+      r.grab = -1; r.state = 'afall'; r.t = 0; r.fallH = null; r.bounced = false; r.fallKind = rnd() < 0.35 ? 'belly' : 'butt';
+      return;
+    }
+    // (let go, the body goes no faster than the hand was moving, plus a little swing, and never past 12 m/s: a flick of the
+    // mouse would otherwise send them over the boards, and a plain drop shouldn't fling them)
+    const P = r.P, Q = r.Q, g = 3 * r.grab; let vx = 0, vy = 0, vz = 0;
+    for (let k = 0; k < 16; k++) { const o = 3 * k, m = RAG_M[k]; vx += (P[o] - Q[o]) * m; vy += (P[o + 1] - Q[o + 1]) * m; vz += (P[o + 2] - Q[o + 2]) * m; }
+    const hand = r.grab >= 0 ? Math.hypot(P[g] - Q[g], P[g + 1] - Q[g + 1], P[g + 2] - Q[g + 2]) / RAG_H : 12, cap = Math.min(12, hand + 1.5);
+    const sp = Math.hypot(vx, vy, vz) / RAG_MT / RAG_H, f = sp > cap ? cap / sp : 1;
+    if (f < 1) for (let q = 0; q < 48; q++) Q[q] = P[q] - (P[q] - Q[q]) * f;
+    const c = ragCatcher(r); if (c >= 0) ragCatch(r, c); else { r.grab = -1; r.state = 'air'; r.t = 0; r.fallH = null; }
+  }
+
+  // ---- caught (the artist): let go with their worried partner reaching up right under them, they're caught in the partner's arms
+  // (across them: one arm under the back, one under the knees), set down on their skates, steadied, and they skate on (no kiss:
+  // the artist took it out)
+  // (at the moment they're let go, or on the way down once they come into the partner's reach: pelvis below 1.9 m)
+  function ragCatcher(r) {
+    const i = r.i, py = r.P[1]; if (py < 0.4 || py > 1.9) return -1;
+    let best = -1, bd = 3.3;                               // (within arm's reach: the partner stands about 2.5 ft off)
+    for (const k of [...(isGrouped(i) ? groupOf(i) : []), ...(r.standIn >= 0 ? [r.standIn] : [])]) {
+      const o = S[k]; if (k === i || o.mode !== 'skate' || !(o.worryW > 0.5) || o.carrying >= 0) continue;
+      const d = Math.hypot(o.x - r.P[0] * FT, o.y + r.P[2] * FT); if (d < bd) { bd = d; best = k; }
+    }
+    return best;
+  }
+  // (the artist's storyboard) setting down: first turned upright in front of the catcher, still held up, skates off the ice
+  // (SET_UP seconds), then lowered onto them (to SET_DOWN); the catcher's hands at their waist, theirs on the catcher's
+  // shoulders; once standing, the catcher steadies them a moment before letting go
+  const SET_UP = 0.55, SET_DOWN = 1.05, SET_LIFT = 0.12;
+  const STEADY = 0.7;
+  const sm01 = (x) => { const u = Math.min(1, Math.max(0, x)); return u * u * (3 - 2 * u); };
+  function ragCatch(r, c) {
+    const i = r.i;
+    r.state = 'caught'; r.t = 0; r.catcher = c; r.grab = RI.pel; rP(r, RI.pel, r.tgt); r.tgt0.copy(r.tgt);
+    // (the artist) the cradle is built both ways round: which side of the catcher their head goes to follows how they face compared
+    // with the catcher (the difference in Y rotation), so they drop into the nearer of the two mirrored versions
+    ragFrame(r, RI.pel, RI.spine, RI.hipL, RI.hipR); let fx = rF.x, fz = rF.z;
+    if (Math.hypot(fx, fz) < 0.2 && r.heldH) { fx = r.heldH.x; fz = r.heldH.z; }
+    const Lc = J[c].left; r.cside = -(fx * Lc.x + fz * Lc.z) >= 0 ? 1 : -1;
+    r.setT = undefined; r.standT = null;
+    r.Q.set(r.P);                // (the catcher's arms take the fall for the whole body, not just the pelvis: nothing swings on)
+    r.carryFor = 1.4; S[c].carrying = i;
+  }
+  // every frame while caught: cradled in front of the catcher's chest (back on one arm, knees over the other, head up toward
+  // them); then set down: placed upright on their skates in front of the catcher, facing them (every joint eased into a
+  // standing pose built from their own bone lengths), and back to skating
+  const cB = new THREE.Vector3(), cT = new THREE.Vector3();
+  function ragCarry(r, dt) {
+    const c = S[r.catcher], jc = J[r.catcher], k = 1 - Math.exp(-dt / (r.t < 0.6 ? 0.25 : 0.15));
+    if (c.mode !== 'skate') { r.grab = -1; r.state = 'air'; r.t = 0; c.carrying = -1; c.squat = 0; return; }      // (the catcher went down)
+    cB.set(c.x / FT, 0, -c.y / FT); const F = jc.fwd, L = jc.left;
+    r.carrying = r.t < r.carryFor;
+    if (r.carrying) {
+      // the catch taken in the legs (storyboard 2-5): the catcher sinks into a squat as the weight arrives, then rises
+      const d = r.t; c.squat = 0.85 * (d < 0.22 ? sm01(d / 0.22) : d < 0.4 ? 1 : 1 - sm01((d - 0.4) / 0.7));
+      ragCradle(r, cB, F, L, jc); r.tgt.lerp(cT.set(r.cradleT[0], r.cradleT[1], r.cradleT[2]), k);
+    } else {
+      // set down: still held at the hips, lowered along a smooth path onto their skates in front of the catcher while the
+      // body turns upright as one piece (ragMotors); let go only once they stand on the ice
+      if (r.setT === undefined) { r.setT = 0; r.setFrom = r.tgt.clone(); ragStandPose(r, cB, F, L); r.standT0 = Float32Array.from(r.standT); }
+      r.setT += dt;
+      const T0 = r.standT0, a = sm01(r.setT / SET_UP), b = sm01((r.setT - SET_UP) / (SET_DOWN - SET_UP));
+      // (up and round in front of the catcher, held a little above standing height; then down onto the skates)
+      r.tgt.set(r.setFrom.x + (T0[0] - r.setFrom.x) * a, r.setFrom.y + (T0[1] + SET_LIFT - r.setFrom.y) * a - SET_LIFT * b, r.setFrom.z + (T0[2] - r.setFrom.z) * a);
+      c.squat = 0.3 * Math.sin(Math.PI * b);                                     // (knees bending a little to lower them)
+      // the standing pose goes with the held hips; the hands on the catcher's shoulders
+      const T = r.standT, ox = r.tgt.x - T0[0], oy = r.tgt.y - T0[1], oz = r.tgt.z - T0[2];
+      for (let q = 0; q < 16; q++) { T[3 * q] = T0[3 * q] + ox; T[3 * q + 1] = T0[3 * q + 1] + oy; T[3 * q + 2] = T0[3 * q + 2] + oz; }
+      const T0L = 3 * RI.shoL, T0R = 3 * RI.shoR, dS = (o, cs) => Math.hypot(T[o] - (cB.x + jc[cs].x), T[o + 1] - jc[cs].y, T[o + 2] - (cB.z + jc[cs].z));
+      const cross = dS(T0L, 'shoR') + dS(T0R, 'shoL') < dS(T0L, 'shoL') + dS(T0R, 'shoR');   // (each hand to the nearer of his shoulders: no crossed arms)
+      for (const [sd, cs] of cross ? [['L', 'R'], ['R', 'L']] : [['L', 'L'], ['R', 'R']]) {
+        const sh = jc['sho' + cs], w = 3 * RI['wri' + sd], e = 3 * RI['elb' + sd], so = 3 * RI['sho' + sd];
+        T[w] = cB.x + sh.x; T[w + 1] = sh.y + 0.04; T[w + 2] = cB.z + sh.z;
+        T[e] = (T[so] + T[w]) / 2; T[e + 1] = (T[so + 1] + T[w + 1]) / 2 - 0.12; T[e + 2] = (T[so + 2] + T[w + 2]) / 2;
+      }
+      if ((b >= 1 && ragOnSkates(r)) || r.setT > SET_DOWN + 0.8) {
+        c.carrying = -1; c.squat = 0;
+        const i = r.i; ragStand(r); c.steadyOf = i; c.steadyT = STEADY; S[i].steadyT = STEADY; S[i].steadyBy = r.catcher; S[i].steadyOf = -1;   // steadied a moment (storyboard 9), then on their own
+      }
+    }
+  }
+  // carried in the catcher's arms like sitting on a chair across them (as in the artist's reference photos): pelvis at the catcher's
+  // waist, in front of them; the back against the catcher's arm, leaning back toward that shoulder; facing the catcher's other
+  // side, the thighs lying over the other forearm and the lower legs hanging; arms round the catcher's neck, the near side of
+  // the body against their chest. Built every frame from the carried skater's own bone lengths, around the catcher.
+  function ragCradle(r, base, F, L0, jc) {
+    const L = L0.clone().multiplyScalar(r.cside || 1);                                              // (the mirrored version: everything about their other side)
+    const T = r.cradleT || (r.cradleT = new Float32Array(48)), ln = (a, b) => lenOf(r, a, b), put = (n, v) => T.set([v.x, v.y, v.z], 3 * RI[n]);
+    const up = new THREE.Vector3(0, 1, 0), fh = L.clone().negate();                                  // her front: toward the catcher's other side
+    const ut = up.clone().multiplyScalar(0.82).addScaledVector(L, 0.45).normalize();                 // her back: up, leaning onto the catcher's arm
+    fh.addScaledVector(ut, -fh.dot(ut)).normalize(); const lh = new THREE.Vector3().crossVectors(ut, fh);   // her left: away from the catcher's chest
+    const pel = base.clone().addScaledVector(F, 0.3).addScaledVector(L, 0.05); pel.y = jc.pel.y + 0.03;     // (at the catcher's hips: sinks with their squat)
+    const spine = pel.clone().addScaledVector(ut, ln('pel', 'spine')), neck = spine.clone().addScaledVector(ut, ln('spine', 'neck'));
+    put('pel', pel); put('spine', spine); put('neck', neck); put('headc', neck.clone().addScaledVector(ut.clone().addScaledVector(fh, 0.15).normalize(), ln('neck', 'headc')));
+    const thigh = fh.clone().addScaledVector(up, 0.12).normalize(), shin = up.clone().multiplyScalar(-0.9).addScaledVector(fh, 0.3).normalize();
+    // hands on the catcher, each halfway between their neck and one shoulder (the artist); each hand to the spot on its own side,
+    // so the arms don't cross
+    const spot = (cs) => new THREE.Vector3(base.x + (jc.neck.x + jc[cs].x) / 2, (jc.neck.y + jc[cs].y) / 2, base.z + (jc.neck.z + jc[cs].z) / 2);
+    const shoOf = (sd, sg) => neck.clone().addScaledVector(lh, sg * ln('neck', 'sho' + sd)).addScaledVector(ut, -0.02);
+    const sL = shoOf('L', 1), sR = shoOf('R', -1), cL = spot('shoL'), cR = spot('shoR');
+    const straight = sL.distanceTo(cL) + sR.distanceTo(cR) <= sL.distanceTo(cR) + sR.distanceTo(cL);
+    for (const [sd, sg] of [['L', 1], ['R', -1]]) {
+      const hip = pel.clone().addScaledVector(lh, sg * ln('pel', 'hip' + sd)), knee = hip.clone().addScaledVector(thigh, ln('hip' + sd, 'knee' + sd));
+      put('hip' + sd, hip); put('knee' + sd, knee); put('ank' + sd, knee.clone().addScaledVector(shin, ln('knee' + sd, 'ank' + sd)));
+      const sho = sd === 'L' ? sL : sR, wri = (sd === 'L') === straight ? cL : cR;
+      const elb = sho.clone().lerp(wri, 0.5).addScaledVector(up, -0.08);
+      put('sho' + sd, sho); put('elb' + sd, elb); put('wri' + sd, wri);
+    }
+  }
+  // the standing pose to set them down in: pelvis at standing height, back straight up, legs and arms straight down
+  function ragStandPose(r, base, F, L) {
+    const T = r.standT || (r.standT = new Float32Array(48)), up = new THREE.Vector3(0, 1, 0), lf = L.clone().negate(), at = base.clone().addScaledVector(F, 0.75);
+    const put = (n, v) => T.set([v.x, v.y, v.z], 3 * RI[n]), ln = (a, b) => lenOf(r, a, b);
+    const pel = at.clone().setY(r.hp0), spine = pel.clone().addScaledVector(up, ln('pel', 'spine')), neck = spine.clone().addScaledVector(up, ln('spine', 'neck'));
+    put('pel', pel); put('spine', spine); put('neck', neck); put('headc', neck.clone().addScaledVector(up, ln('neck', 'headc')));
+    for (const [sd, sg] of [['L', 1], ['R', -1]]) {
+      const hip = pel.clone().addScaledVector(lf, sg * ln('pel', 'hip' + sd)), knee = hip.clone().addScaledVector(up, -ln('hip' + sd, 'knee' + sd));
+      put('hip' + sd, hip); put('knee' + sd, knee); put('ank' + sd, knee.clone().addScaledVector(up, -ln('knee' + sd, 'ank' + sd)));
+      const sho = neck.clone().addScaledVector(lf, sg * ln('neck', 'sho' + sd)).addScaledVector(up, -0.02), elb = sho.clone().addScaledVector(up, -ln('sho' + sd, 'elb' + sd));
+      put('sho' + sd, sho); put('elb' + sd, elb); put('wri' + sd, elb.clone().addScaledVector(up, -ln('elb' + sd, 'wri' + sd)));
+    }
+  }
+  // standing on their skates: both on the ice, below an upright pelvis (let go only then)
+  function ragOnSkates(r) {
+    const P = r.P; if (P[3 * RI.ankL + 1] > 0.13 || P[3 * RI.ankR + 1] > 0.13) return false;
+    ragFrame(r, RI.pel, RI.spine, RI.hipL, RI.hipR); return rU.y > 0.85;
+  }
+
+  // tripping over someone lying on the ice (the artist): the skates catch on them and stop dead, the body carries on at full speed
+  // and pitches forward over them; no keeping their feet after that
+  function ragTrip(i) {
+    const s = S[i], sp = Math.hypot(s.vx, s.vy) / FT;
+    const r = ragStart(i, -1, new THREE.Vector3(), 1); r.state = 'air'; r.t = 0; r.lost = true; r.tripped = true;
+    for (const n of ['ankL', 'ankR']) { const o = 3 * RI[n]; r.Q[o] = r.P[o]; r.Q[o + 2] = r.P[o + 2]; }
+    for (const n of ['kneeL', 'kneeR']) { const o = 3 * RI[n]; r.Q[o] = (r.P[o] + r.Q[o]) / 2; r.Q[o + 2] = (r.P[o + 2] + r.Q[o + 2]) / 2; }
+    for (const n of ['neck', 'headc', 'shoL', 'shoR']) { const o = 3 * RI[n]; r.Q[o + 1] -= sp * 0.1 * RAG_H; }      // a little hop as they go over
+    return r;
+  }
 
   // the body's frame from its points: pelvis (hips, spine) or chest (shoulders, neck); x left, y up, z forward
   function ragFrame(r, a, b, c, d) {
@@ -1395,15 +1702,149 @@ void main(){
     const P = r.P, before = r.before || (r.before = new Float32Array(48)); before.set(P);
     ragMotors(r);
     // (held: the hand takes up the muscles' push; balancing: the ice under the skates does, so nothing to take back in either)
-    if (r.grab >= 0 || r.state === 'balance') return;
+    if (r.grab >= 0 || r.state === 'balance' || r.state === 'caught') return;   // (caught: the catcher takes it)
     let cx = 0, cy = 0, cz = 0;                      // the muscles' net push on the centre of mass, taken back off every point
     for (let k = 0; k < 16; k++) { const o = 3 * k, m = RAG_M[k]; cx += (P[o] - before[o]) * m; cy += (P[o + 1] - before[o + 1]) * m; cz += (P[o + 2] - before[o + 2]) * m; }
     cx /= RAG_MT; cy /= RAG_MT; cz /= RAG_MT;
     const Q = r.Q; for (let k = 0; k < 16; k++) { if (k === r.grab) continue; const o = 3 * k; P[o] -= cx; P[o + 1] -= cy; P[o + 2] -= cz; Q[o] -= cx; Q[o + 1] -= cy; Q[o + 2] -= cz; }
   }
+  // dropped (the artist's reference frame, then "it should fall butt first"): a seated V around the pelvis, the lowest point all
+  // the way down: the back leaning back 45 deg (chest to the sky), the legs out in front angled 35 deg up, nearly straight,
+  // one a little higher, the arms up over the head; kept facing the way they faced as the fall started. Built every step
+  // from their own bone lengths; the body turns into it as one piece (ragTurnTo) and every joint eases to it (ragMotors)
+  function ragFallPose(r) {
+    const P = r.P, T = r.fallT || (r.fallT = new Float32Array(48)), ln = (a, b) => lenOf(r, a, b), put = (n, v) => T.set([v.x, v.y, v.z], 3 * RI[n]);
+    if (!r.fallH) {                                   // the way they face as the fall starts, kept for the whole fall
+      ragFrame(r, RI.pel, RI.spine, RI.hipL, RI.hipR);
+      const f = new THREE.Vector3(rF.x, 0, rF.z); if (f.lengthSq() < 0.04) f.set(-rU.x, 0, -rU.z); if (f.lengthSq() < 1e-6) f.set(1, 0, 0); r.fallH = f.normalize();
+    }
+    const fh = r.fallH, up = new THREE.Vector3(0, 1, 0);
+    const ut = up.clone().multiplyScalar(0.71).addScaledVector(fh, -0.71), ft = fh.clone().multiplyScalar(0.71).addScaledVector(up, 0.71);
+    const lh = new THREE.Vector3().crossVectors(ut, ft).normalize();
+    const pel = new THREE.Vector3(P[0], P[1], P[2]);
+    const spine = pel.clone().addScaledVector(ut, ln('pel', 'spine')), neck = spine.clone().addScaledVector(ut, ln('spine', 'neck'));
+    put('pel', pel); put('spine', spine); put('neck', neck);
+    put('headc', neck.clone().addScaledVector(ut.clone().addScaledVector(ft, 0.35).normalize(), ln('neck', 'headc')));     // (chin tucked)
+    for (const [sd, sg] of [['L', 1], ['R', -1]]) {
+      const lift = sg > 0 ? 0.7 : 0.55, th = fh.clone().multiplyScalar(Math.cos(lift)).addScaledVector(up, Math.sin(lift)).addScaledVector(lh, sg * 0.12).normalize();
+      const sh = fh.clone().multiplyScalar(Math.cos(lift - 0.25)).addScaledVector(up, Math.sin(lift - 0.25)).addScaledVector(lh, sg * 0.1).normalize();
+      const hip = pel.clone().addScaledVector(lh, sg * ln('pel', 'hip' + sd)), knee = hip.clone().addScaledVector(th, ln('hip' + sd, 'knee' + sd));
+      put('hip' + sd, hip); put('knee' + sd, knee); put('ank' + sd, knee.clone().addScaledVector(sh, ln('knee' + sd, 'ank' + sd)));
+      const sho = neck.clone().addScaledVector(lh, sg * ln('neck', 'sho' + sd)).addScaledVector(ut, -0.02);
+      const ua = up.clone().multiplyScalar(0.8).addScaledVector(ut, 0.25).addScaledVector(lh, sg * 0.35).normalize(), fa = up.clone().multiplyScalar(0.85).addScaledVector(lh, sg * 0.3).addScaledVector(fh, 0.1).normalize();
+      const elb = sho.clone().addScaledVector(ua, ln('sho' + sd, 'elb' + sd));
+      put('sho' + sd, sho); put('elb' + sd, elb); put('wri' + sd, elb.clone().addScaledVector(fa, ln('elb' + sd, 'wri' + sd)));
+    }
+    return T;
+  }
+  // panic, held up by the torso or the head (animated): hanging upright from the hand, facing the way they faced, legs running
+  // in the air, arms flailing, head down looking at the ice and shaking; wilder at first, tiring (r.panic). Built round the
+  // pelvis, then moved so the held point is in the hand
+  function ragPanicPose(r) {
+    const T = r.panicT || (r.panicT = new Float32Array(48)), ln = (a, b) => lenOf(r, a, b), t = r.t, pm = r.panic;
+    const up = new THREE.Vector3(0, 1, 0), fh = r.heldH, lh = new THREE.Vector3().crossVectors(up, fh).normalize();
+    const put = (n, v) => T.set([v.x, v.y, v.z], 3 * RI[n]);
+    const ut = up.clone().addScaledVector(fh, 0.2).addScaledVector(lh, 0.08 * Math.sin(t * 4.3)).normalize(), pel = new THREE.Vector3();
+    const spine = pel.clone().addScaledVector(ut, ln('pel', 'spine')), neck = spine.clone().addScaledVector(ut, ln('spine', 'neck'));
+    put('pel', pel); put('spine', spine); put('neck', neck);
+    put('headc', neck.clone().addScaledVector(ut.clone().multiplyScalar(0.9).addScaledVector(fh, 0.35).addScaledVector(lh, 0.2 * pm * Math.sin(t * 7)).normalize(), ln('neck', 'headc')));
+    for (const [sd, sg] of [['L', 1], ['R', -1]]) {
+      const ph = t * (5 + 5 * pm) + (sg > 0 ? 0 : Math.PI), a = 0.3 + (0.15 + 0.35 * pm) * Math.sin(ph), b = 0.3 + 0.7 * pm * (0.5 + 0.5 * Math.cos(ph));
+      const th = up.clone().multiplyScalar(-Math.cos(a)).addScaledVector(fh, Math.sin(a)).addScaledVector(lh, sg * 0.1).normalize();
+      const sh = up.clone().multiplyScalar(-Math.cos(a - b)).addScaledVector(fh, Math.sin(a - b)).addScaledVector(lh, sg * 0.08).normalize();
+      const hip = pel.clone().addScaledVector(lh, sg * ln('pel', 'hip' + sd)), knee = hip.clone().addScaledVector(th, ln('hip' + sd, 'knee' + sd));
+      put('hip' + sd, hip); put('knee' + sd, knee); put('ank' + sd, knee.clone().addScaledVector(sh, ln('knee' + sd, 'ank' + sd)));
+      const e = t * (4 + 5 * pm) + (sg > 0 ? 0 : 1.7), sho = neck.clone().addScaledVector(lh, sg * ln('neck', 'sho' + sd)).addScaledVector(ut, -0.02);
+      const ua = lh.clone().multiplyScalar(sg * 0.75).addScaledVector(up, 0.3 + 0.6 * pm * Math.sin(e)).addScaledVector(fh, 0.45 * Math.cos(e)).normalize();
+      const fa = lh.clone().multiplyScalar(sg * 0.4).addScaledVector(up, 0.55 + 0.45 * Math.sin(e + 1.2)).addScaledVector(fh, 0.5 * Math.cos(e + 0.8)).normalize();
+      const elb = sho.clone().addScaledVector(ua, ln('sho' + sd, 'elb' + sd));
+      put('sho' + sd, sho); put('elb' + sd, elb); put('wri' + sd, elb.clone().addScaledVector(fa, ln('elb' + sd, 'wri' + sd)));
+    }
+    const g = 3 * r.grab, ox = r.P[g] - T[g], oy = r.P[g + 1] - T[g + 1], oz = r.P[g + 2] - T[g + 2];
+    for (let k = 0; k < 16; k++) { T[3 * k] += ox; T[3 * k + 1] += oy; T[3 * k + 2] += oz; }
+    return T;
+  }
+  // falling belly first (animated): body level, chest to the ice, head up, arms reaching down and forward to take the fall,
+  // knees bent with the skates up behind
+  function ragBellyPose(r) {
+    const P = r.P, T = r.bellyT || (r.bellyT = new Float32Array(48)), ln = (a, b) => lenOf(r, a, b), put = (n, v) => T.set([v.x, v.y, v.z], 3 * RI[n]);
+    if (!r.fallH) { ragFrame(r, RI.pel, RI.spine, RI.hipL, RI.hipR); const f = new THREE.Vector3(rF.x, 0, rF.z); r.fallH = f.lengthSq() > 1e-4 ? f.normalize() : f.set(1, 0, 0); }
+    const up = new THREE.Vector3(0, 1, 0), ut = r.fallH.clone(), ft = up.clone().negate(), lh = new THREE.Vector3().crossVectors(ut, ft).normalize();
+    const pel = new THREE.Vector3(P[0], P[1], P[2]), spine = pel.clone().addScaledVector(ut, ln('pel', 'spine')), neck = spine.clone().addScaledVector(ut, ln('spine', 'neck'));
+    put('pel', pel); put('spine', spine); put('neck', neck); put('headc', neck.clone().addScaledVector(ut.clone().multiplyScalar(0.8).addScaledVector(up, 0.6).normalize(), ln('neck', 'headc')));
+    for (const [sd, sg] of [['L', 1], ['R', -1]]) {
+      const th = ut.clone().multiplyScalar(-0.97).addScaledVector(up, 0.1).addScaledVector(lh, sg * 0.15).normalize(), sh = ut.clone().multiplyScalar(-0.55).addScaledVector(up, 0.83).normalize();
+      const hip = pel.clone().addScaledVector(lh, sg * ln('pel', 'hip' + sd)), knee = hip.clone().addScaledVector(th, ln('hip' + sd, 'knee' + sd));
+      put('hip' + sd, hip); put('knee' + sd, knee); put('ank' + sd, knee.clone().addScaledVector(sh, ln('knee' + sd, 'ank' + sd)));
+      const sho = neck.clone().addScaledVector(lh, sg * ln('neck', 'sho' + sd)), ua = ut.clone().multiplyScalar(0.55).addScaledVector(ft, 0.75).addScaledVector(lh, sg * 0.35).normalize();
+      const fa = ut.clone().multiplyScalar(0.35).addScaledVector(ft, 0.9).addScaledVector(lh, sg * 0.15).normalize(), elb = sho.clone().addScaledVector(ua, ln('sho' + sd, 'elb' + sd));
+      put('sho' + sd, sho); put('elb' + sd, elb); put('wri' + sd, elb.clone().addScaledVector(fa, ln('elb' + sd, 'wri' + sd)));
+    }
+    return T;
+  }
+  // the animated fall reaching the ice: butt first, one small bounce, then down; belly first, down at once
+  const BUTT_PTS = [RI.pel, RI.hipL, RI.hipR], BELLY_PTS = RAG_N.map((n, k) => k).filter((k) => k !== RI.ankL && k !== RI.ankR);
+  function ragAnimLand(r) {
+    const P = r.P; if (r.av[1] > 0) return;
+    if (!(r.fallKind === 'belly' ? BELLY_PTS : BUTT_PTS).some((k) => P[3 * k + 1] <= RAG_R[k] + 0.003)) return;
+    if (r.fallKind === 'butt' && !r.bounced) {
+      r.bounced = true; const vout = Math.min(0.9, -r.av[1] / RAG_H * 0.3);              // (up to about 8 cm)
+      if (vout > 0.25) { r.av[1] = vout * RAG_H; r.av[0] *= 0.4; r.av[2] *= 0.4; return; }
+    }
+    r.state = 'alanded'; r.t = 0; r.av.fill(0);
+  }
+  // turn the whole body as one piece (about the pelvis, at most `rate` rad/s) toward lying the way the pose T lies (its pelvis
+  // frame: pelvis to spine up, the hips across), moved without speed like a muscle
+  const LB = { q: new THREE.Quaternion(), qa: new THREE.Quaternion(), qb: new THREE.Quaternion(), m: new THREE.Matrix4(), v: new THREE.Vector3(), id: new THREE.Quaternion() };
+  const TT = { a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), p: new THREE.Vector3() };
+  function ragTurnTo(r, T, rate, pv = RI.pel) {
+    const P = r.P; ragFrame(r, RI.pel, RI.spine, RI.hipL, RI.hipR);
+    const o = (n) => 3 * RI[n], u = TT.a.set(T[o('spine')] - T[0], T[o('spine') + 1] - T[1], T[o('spine') + 2] - T[2]).normalize();
+    const l = TT.b.set(T[o('hipL')] - T[o('hipR')], T[o('hipL') + 1] - T[o('hipR') + 1], T[o('hipL') + 2] - T[o('hipR') + 2]); l.addScaledVector(u, -l.dot(u)).normalize();
+    const f = TT.c.crossVectors(l, u);
+    LB.qa.setFromRotationMatrix(LB.m.makeBasis(rL, rU, rF)); LB.qb.setFromRotationMatrix(LB.m.makeBasis(l, u, f));
+    LB.q.copy(LB.qb).multiply(LB.qa.invert());
+    const ang = 2 * Math.acos(Math.min(1, Math.abs(LB.q.w))); if (ang < 0.02) return;
+    LB.q.copy(LB.id).slerp(LB.q, Math.min(1, rate * RAG_H / ang));
+    const c = rP(r, pv, TT.p);
+    for (let k = 0; k < 16; k++) { if (k === r.grab) continue; LB.v.set(P[3 * k], P[3 * k + 1], P[3 * k + 2]).sub(c).applyQuaternion(LB.q).add(c); ragPull(r, k, -1, LB.v.x, LB.v.y, LB.v.z, 1); }
+  }
+  // a dropped skater's fall keeps only the body's own falling and drifting (its centre of mass on a clean arc), not any
+  // tumbling: the pose comes from ragFallPose (turned into as one piece, and the muscles). The centre of mass is put back where this step's
+  // fall took it (r.fc, r.fv: from ragSub, before the muscles and joints), so the joint limits, which push single points,
+  // can't add up into the body drifting or flying off
+  function ragNoSpin(r) {
+    const P = r.P, Q = r.Q, c = r.fc, v = r.fv; let cx = 0, cy = 0, cz = 0;
+    for (let k = 0; k < 16; k++) { const o = 3 * k, m = RAG_M[k]; cx += P[o] * m; cy += P[o + 1] * m; cz += P[o + 2] * m; }
+    cx = c[0] - cx / RAG_MT; cy = c[1] - cy / RAG_MT; cz = c[2] - cz / RAG_MT;
+    for (let k = 0; k < 16; k++) { const o = 3 * k; P[o] += cx; P[o + 1] += cy; P[o + 2] += cz; Q[o] = P[o] - v[0]; Q[o + 1] = P[o + 1] - v[1]; Q[o + 2] = P[o + 2] - v[2]; }
+  }
   function ragMotors(r) {
     const t = r.t, p = r.panic;
+    if (r.anim && r.state === 'held') {          // animated: the panic, hanging from the hand
+      const T = ragPanicPose(r); ragTurnTo(r, T, 10, r.grab);
+      for (let k = 0; k < 16; k++) if (k !== r.grab) ragPull(r, k, -1, T[3 * k], T[3 * k + 1], T[3 * k + 2], 0.2);
+      return;
+    }
+    if (r.state === 'afall' || r.state === 'alanded') {     // animated fall: easing into the butt-first V (or belly first)
+      const T = r.fallKind === 'belly' ? ragBellyPose(r) : ragFallPose(r), w = 0.03 + 0.1 * Math.min(1, (r.state === 'afall' ? t : 1) / 0.35);
+      if (r.state === 'afall') ragTurnTo(r, T, 7);
+      for (let k = 1; k < 16; k++) ragPull(r, k, -1, T[3 * k], T[3 * k + 1], T[3 * k + 2], w);
+      return;
+    }
     const th = lenOf(r, 'hipL', 'kneeL'), sh = lenOf(r, 'kneeL', 'ankL'), ua = lenOf(r, 'shoL', 'elbL'), fa = lenOf(r, 'elbL', 'wriL');
+    if (r.state === 'caught') {
+      if (r.carrying && r.cradleT) {    // carried: every joint eased into the cradle (softly at first: the fall carries them down into the arms)
+        ragTurnTo(r, r.cradleT, 8.0);   // (the body as a whole turned to lie the cradle's way first: joint by joint it would tangle)
+        const w = 0.01 + 0.11 * Math.min(1, r.t / 0.6) ** 2;
+        for (let k = 1; k < 16; k++) ragPull(r, k, -1, r.cradleT[3 * k], r.cradleT[3 * k + 1], r.cradleT[3 * k + 2], k === RI.wriL || k === RI.wriR ? Math.min(0.3, w * 2.5) : w);   // (hands held firmly to the catcher's neck and shoulders, following them)
+      } else if (r.standT) {        // set down: turned upright as one piece, then every joint eased into the standing pose
+        ragTurnTo(r, r.standT, 7.0);
+        const w = 0.04 + 0.1 * Math.min(1, (r.setT || 0) / SET_UP);
+        for (let k = 0; k < 16; k++) ragPull(r, k, -1, r.standT[3 * k], r.standT[3 * k + 1], r.standT[3 * k + 2], w);
+      }
+      return;
+    }
     if (r.state === 'balance') {    // balance: the pelvis up over the feet, the back straight up from it, legs under, arms out to the sides
       const P = r.P, mx = (P[3 * RI.ankL] + P[3 * RI.ankR]) / 2, mz = (P[3 * RI.ankL + 2] + P[3 * RI.ankR + 2]) / 2, ls = lenOf(r, 'pel', 'spine'), ln = lenOf(r, 'spine', 'neck');
       // (stronger than gravity can tip them: the pelvis, chest, neck and head stacked over the skates; the shoulders level)
@@ -1415,6 +1856,11 @@ void main(){
       for (const [sd, side] of [['L', 1], ['R', -1]]) ragLimb(r, RI['hip' + sd], RI['knee' + sd], RI['ank' + sd], th, sh, [0.12 * side, -1, 0.15], [0.02 * side, -1, -0.05], 0.08);
       ragFrame(r, RI.spine, RI.neck, RI.shoL, RI.shoR);
       for (const [sd, side] of [['L', 1], ['R', -1]]) ragLimb(r, RI['sho' + sd], RI['elb' + sd], RI['wri' + sd], ua, fa, [0.9 * side, -0.2, 0.2], [0.8 * side, -0.1, 0.35], 0.06);
+      return;
+    }
+    if (r.state === 'air' && !r.tripped) {     // dropped: every joint eased into the seated V (firmly within a quarter second)
+      const T = ragFallPose(r), w = 0.02 + 0.1 * Math.min(1, t / 0.25);
+      for (let k = 1; k < 16; k++) ragPull(r, k, -1, T[3 * k], T[3 * k + 1], T[3 * k + 2], w);
       return;
     }
     ragFrame(r, RI.pel, RI.spine, RI.hipL, RI.hipR);
@@ -1429,7 +1875,7 @@ void main(){
     for (const [sd, side] of [['L', 1], ['R', -1]]) {
       const hip = RI['hip' + sd], knee = RI['knee' + sd], ank = RI['ank' + sd];
       if (r.state === 'held') continue;
-      else if (r.state === 'air') ragLimb(r, hip, knee, ank, th, sh, [0.2 * side, -1, 0.45], [0.1 * side, -1, -0.15], 0.08);                                           // feet under, knees soft
+      else if (r.state === 'air' && r.tripped) ragLimb(r, hip, knee, ank, th, sh, [0.2 * side, -1, 0.45], [0.1 * side, -1, -0.15], 0.08);                           // tripped: feet under, knees soft
       else ragLimb(r, hip, knee, ank, th, sh, [0.1 * side, -0.3, 0.9], [0, -1, -0.1], 0.03 * Math.max(0, 1 - t / 0.8));                                                 // curling up, then letting go
     }
     ragFrame(r, RI.spine, RI.neck, RI.shoL, RI.shoR);
@@ -1442,7 +1888,7 @@ void main(){
           const ex = S0.x + dx / n * L * 0.5 - rU.x * 0.08, ey = S0.y + dy / n * L * 0.5 - 0.08, ez = S0.z + dz / n * L * 0.5;
           ragPull(r, elb, sho, ex, ey, ez, 0.04 * p); ragPull(r, wri, elb, S0.x + dx / n * L, S0.y + dy / n * L, S0.z + dz / n * L, 0.06 * p);
         } else if (r.grab !== wri) ragLimb(r, sho, elb, wri, ua, fa, [0.8 * side, 0.2 + 0.6 * Math.sin(ph), 0.4 * Math.cos(ph)], [0.5 * side, 0.4 * Math.sin(ph + 1), 0.6], 0.03 * p);   // flailing
-      } else if (r.state === 'air') ragLimb(r, sho, elb, wri, ua, fa, [0.3 * side, -0.4, 0.8], [0.1 * side, -0.7, 0.7], 0.1);                                             // arms out to break the fall
+      } else if (r.state === 'air' && r.tripped) ragLimb(r, sho, elb, wri, ua, fa, [0.3 * side, -0.4, 0.8], [0.1 * side, -0.7, 0.7], 0.1);                           // tripped: arms out to break the fall
       else ragLimb(r, sho, elb, wri, ua, fa, [0.4 * side, 0.2, 0.7], [-0.6 * side, 0.6, 0.3], 0.04 * Math.max(0, 1 - t / 1.2));                                         // covering the head
     }
   }
@@ -1468,7 +1914,11 @@ void main(){
     return d < 0.97 * (lenOf(r, na, nm) + lenOf(r, nm, nb));
   }
   function ragSub(r) {
-    const P = r.P, Q = r.Q, g = -9.81 * RAG_H * RAG_H;
+    const P = r.P, Q = r.Q, held = r.state === 'caught' || r.anim, g = held ? 0 : -(r.state === 'air' ? RAG_FALL_G : 9.81) * RAG_H * RAG_H;
+    // caught: the catcher's arms hold the whole body, so it doesn't swing or sag about the hips; it only goes where it's
+    // posed (the cradle, then the set-down), at the pace the muscles ease it there. Animated (held by the torso or the head)
+    // likewise: only where it's posed, and falling along its arc (r.av, per step)
+    if (held) Q.set(P);
     // damping: a little on the whole body's motion (air), much more on the joints' motion relative to it (muscle tone, joint
     // friction), so swinging and flailing settle in a second or so while a fall or a throw keeps its speed
     const da = r.state === 'down' ? 0.985 : 0.9995, dj = r.state === 'down' ? 0.98 : 0.986;
@@ -1479,10 +1929,16 @@ void main(){
       const o = 3 * k, vx = mx * da + (P[o] - Q[o] - mx) * dj, vy = my * da + (P[o + 1] - Q[o + 1] - my) * dj, vz = mz * da + (P[o + 2] - Q[o + 2] - mz) * dj;
       Q[o] = P[o]; Q[o + 1] = P[o + 1]; Q[o + 2] = P[o + 2]; P[o] += vx; P[o + 1] += vy + g; P[o + 2] += vz;
     }
+    if (r.state === 'afall') { r.av[1] -= RAG_FALL_G * RAG_H * RAG_H; for (let k = 0; k < 16; k++) { P[3 * k] += r.av[0]; P[3 * k + 1] += r.av[1]; P[3 * k + 2] += r.av[2]; } }
     if (r.grab >= 0) {          // the held point goes where the hand goes (eased across this frame's steps, so a throw keeps its speed)
       const o = 3 * r.grab, u = Math.min(1, (r.sub + 1) / r.nsub);
       Q[o] = P[o]; Q[o + 1] = P[o + 1]; Q[o + 2] = P[o + 2];
       P[o] = r.tgt0.x + (r.tgt.x - r.tgt0.x) * u; P[o + 1] = r.tgt0.y + (r.tgt.y - r.tgt0.y) * u; P[o + 2] = r.tgt0.z + (r.tgt.z - r.tgt0.z) * u;
+    }
+    if (r.state === 'air' && !r.tripped) {       // (dropped: where this step's fall takes the centre of mass, for ragNoSpin)
+      const c = r.fc || (r.fc = [0, 0, 0]), v = r.fv || (r.fv = [0, 0, 0]); c.fill(0); v.fill(0);
+      for (let k = 0; k < 16; k++) { const o = 3 * k, m = RAG_M[k]; for (let a = 0; a < 3; a++) { c[a] += P[o + a] * m; v[a] += (P[o + a] - Q[o + a]) * m; } }
+      for (let a = 0; a < 3; a++) { c[a] /= RAG_MT; v[a] /= RAG_MT; }
     }
     ragMuscles(r);
     for (let it = 0; it < RAG_ITER; it++) {
@@ -1499,7 +1955,8 @@ void main(){
         const e = (P[kn] - (P[h] + P[a]) / 2) * rF.x + (P[kn + 1] - (P[h + 1] + P[a + 1]) / 2) * rF.y + (P[kn + 2] - (P[h + 2] + P[a + 2]) / 2) * rF.z;
         if (r.state === 'balance') {          // balancing: the knees locked (hip to skate at least 95% of the leg's length), skates kept on the ice
           const L = 0.95 * (lenOf(r, 'hip' + sd, 'knee' + sd) + lenOf(r, 'knee' + sd, 'ank' + sd)), dx = P[h] - P[a], dy = P[h + 1] - P[a + 1], dz = P[h + 2] - P[a + 2], d = Math.hypot(dx, dy, dz) || 1e-6;
-          if (d < L) { const c = (L - d) / d; P[h] += dx * c * 0.9; P[h + 1] += dy * c * 0.9; P[h + 2] += dz * c * 0.9; P[a] -= dx * c * 0.1; P[a + 1] -= dy * c * 0.1; P[a + 2] -= dz * c * 0.1; }
+          // (only with the skate below the hip; moved without speed and a little at a time, so it can't fling them)
+          if (d < L && dy > 0.3) { const c = Math.min(0.01, L - d) / d, Q = r.Q; for (const [o, f] of [[h, 0.9], [a, -0.1]]) { P[o] += dx * c * f; P[o + 1] += dy * c * f; P[o + 2] += dz * c * f; Q[o] += dx * c * f; Q[o + 1] += dy * c * f; Q[o + 2] += dz * c * f; } }
         } else if (e < 0.03 && RI['knee' + sd] !== r.grab && ragBent(P, h, a, 'hip' + sd, 'knee' + sd, 'ank' + sd, r)) { const c = (0.03 - e) * 0.5; P[kn] += rF.x * c; P[kn + 1] += rF.y * c; P[kn + 2] += rF.z * c; }
       }
       // hips: the thigh 20 deg back to 115 forward, 25 deg in to 45 out (as the skaters' own joint limits)
@@ -1513,12 +1970,13 @@ void main(){
         if (e > -0.02 && RI['elb' + sd] !== r.grab && ragBent(P, sh, w, 'sho' + sd, 'elb' + sd, 'wri' + sd, r)) { const c = (e + 0.02) * 0.5; P[el] -= rF.x * c; P[el + 1] -= rF.y * c; P[el + 2] -= rF.z * c; }
       }
     }
-    // the ice (with friction) and the boards (up to their height)
+    if (r.state === 'air' && !r.tripped) { ragTurnTo(r, ragFallPose(r), 12.0); ragNoSpin(r); }   // (last: the fall's pose and arc have the final say)
+    // the ice (with friction) and the boards (as a wall at any height: nobody leaves the rink)
     let onIce = 0;
     for (let k = 0; k < 16; k++) {
       const o = 3 * k, rad = RAG_R[k];
       if (P[o + 1] < rad) { P[o + 1] = rad; Q[o] = P[o] - (P[o] - Q[o]) * 0.6; Q[o + 2] = P[o + 2] - (P[o + 2] - Q[o + 2]) * 0.6; if (Q[o + 1] < P[o + 1]) Q[o + 1] = P[o + 1]; onIce++; }
-      if (P[o + 1] < BOARD_H + rad) {
+      {
         const px = P[o] * FT, py = -P[o + 2] * FT, ax = Math.abs(px) - 50, ay = Math.abs(py) - 20;
         let sd, nx, ny;
         if (ax > 0 && ay > 0) { const l = Math.hypot(ax, ay); sd = l - 10; nx = Math.sign(px) * ax / l; ny = Math.sign(py) * ay / l; }
@@ -1526,23 +1984,50 @@ void main(){
         const over = sd + rad * FT + 0.1; if (over > 0) { P[o] -= nx * over / FT; P[o + 2] += ny * over / FT; }
       }
     }
+    if (r.state === 'afall') ragAnimLand(r);
     return onIce;
   }
 
+  // someone without a partner, held up or falling (the artist): the first skater to come within 3 m of them stands in as their
+  // partner (worried, rushing under them, reaching up, catching them, setting them down: no kiss, they aren't a couple), and
+  // goes back to skating on their own once that's over. Only skaters on their own stand in (a couple's hands stay held).
+  const STAND_IN_R = 3 * FT;
+  function ragStandIn(r) {
+    // (kept on after a landing too: if the catch didn't happen, they stay and help them up, ragGetUp)
+    const want = !isGrouped(r.i) && !r.tripped && ['held', 'afall', 'air', 'caught', 'down', 'alanded'].includes(r.state);
+    if (r.standIn >= 0) {
+      const o = S[r.standIn];
+      if (!want || o.standFor !== r.i || (o.mode !== 'skate' && r.state !== 'caught')) { if (o.standFor === r.i) { o.standFor = -1; o.worried = 0; } r.standIn = -1; }
+      return;
+    }
+    if (!want || r.state === 'caught' || r.state === 'down' || r.state === 'alanded') return;
+    const px = r.P[0] * FT, py = -r.P[2] * FT; let best = -1, bd = STAND_IN_R;
+    S.forEach((o, k) => {
+      if (k === r.i || o.mode !== 'skate' || o.kin || isGrouped(k) || o.standFor >= 0 || o.carrying >= 0) return;
+      const d = Math.hypot(o.x - px, o.y - py); if (d < bd) { bd = d; best = k; }
+    });
+    if (best >= 0) { r.standIn = best; S[best].standFor = r.i; }
+  }
   // every frame (from show): run the physics; what happens next when they're let go
   function ragStep(dt) {
+    S.forEach((o, k) => {             // (stand-ins whose skater is back on their feet: on their own again)
+      if (!(o.standFor >= 0)) return; const q = RAGS.find((x) => x.i === o.standFor);
+      if (!q || q.standIn !== k) { o.standFor = -1; o.worried = 0; }
+    });
     for (const r of [...RAGS]) {
       const s = S[r.i]; if (s.mode !== 'rag') { RAGS.splice(RAGS.indexOf(r), 1); continue; }
+      ragStandIn(r);
       r.lastDt = dt; r.acc = Math.min(r.acc + dt, 0.05); r.nsub = Math.max(1, Math.floor(r.acc / RAG_H)); let onIce = 0;
       for (r.sub = 0; r.sub < r.nsub; r.sub++) { onIce = ragSub(r); r.acc -= RAG_H; r.t += RAG_H; }
       r.tgt0.copy(r.tgt); r.vy = (r.P[1] - r.Q[1]) / RAG_H;            // (the pelvis's vertical speed, m/s)
       if (r.state === 'held') r.panic = 0.35 + 0.65 * Math.exp(-r.t / 4);                           // tiring
+      else if (r.state === 'air' && (r.vy || 0) < 0 && ragCatcher(r) >= 0) ragCatch(r, ragCatcher(r));   // caught falling (however fast)
       else if (r.state === 'air') {
         ragFrame(r, RI.pel, RI.spine, RI.hipL, RI.hipR);
         const onSkates = r.P[3 * RI.ankL + 1] < 0.12 && r.P[3 * RI.ankR + 1] < 0.12;
         if (r.vy < -3) r.lost = true;                                                                    // landing too hard to stay on their feet
         if (!r.lost && onSkates && rU.y > 0.82) { r.state = 'balance'; r.t = 0; r.steady = 0; }        // set down on their skates, upright: find their balance
-        else if (onIce >= 4 || r.P[1] < 0.3) { r.state = 'down'; r.t = 0; }                             // landed
+        else if (onIce >= 4 || r.P[1] < 0.3 || (!r.tripped && ragBodyOnIce(r))) { r.state = 'down'; r.t = 0; }   // landed
       } else if (r.state === 'balance') {
         ragFrame(r, RI.pel, RI.spine, RI.hipL, RI.hipR); const ht = r.P[1];
         if (rU.y < 0.77 || ht < 0.55 * r.hp0) { r.state = 'air'; r.t = 0; r.lost = true; }              // tipping over: self-preservation
@@ -1551,28 +2036,51 @@ void main(){
       else if (r.state === 'down') {
         let vmax = 0; for (let k = 0; k < 48; k++) vmax = Math.max(vmax, Math.abs(r.P[k] - r.Q[k]));
         r.still = vmax / RAG_H < 0.4 ? r.still + dt : 0;
-        if (r.still > 0.5 || r.t > 5) ragGetUp(r);
-      }
+        if (r.still > 0.5 || r.t > 5) {
+          ragFrame(r, RI.spine, RI.neck, RI.shoL, RI.shoR);
+          ragGetUp(r);                                                  // face down: up from the front; on the back: sit up (no rolling over)
+        }
+      } else if (r.state === 'caught') ragCarry(r, dt);
+      else if (r.state === 'afall') { if (r.av[1] < 0 && ragCatcher(r) >= 0) ragCatch(r, ragCatcher(r)); }   // caught on the way down
+      else if (r.state === 'alanded') { if (r.t > 0.35) ragGetUp(r); }                                       // landed: the usual way up
     }
   }
-  // stopped sliding: hand back to the fall (lying on their front, or sitting up from their back), easing from where the body lies
+  // any part of them but the skates touching the ice (dropped, the fall's pose would otherwise hold them up on it)
+  function ragBodyOnIce(r) {
+    for (let k = 0; k < 16; k++) if (k !== RI.ankL && k !== RI.ankR && r.P[3 * k + 1] < RAG_R[k] + 0.01) return true;
+    return false;
+  }
+  // stopped sliding: hand back to the fall, easing from where the body lies: they come round (from face down, or sitting up
+  // from their back), sit a moment, and get up, with a hand if someone's there
   function ragGetUp(r) {
     const i = r.i, s = S[i];
-    ragFrame(r, RI.spine, RI.neck, RI.shoL, RI.shoR); const prone = rF.y < 0;
-    const pel = rP(r, RI.pel, new THREE.Vector3()), to = prone ? rP(r, RI.neck, rv) : rv.copy(rP(r, RI.ankL, rv)).add(rP(r, RI.ankR, rv2)).multiplyScalar(0.5);
-    let hx = to.x - pel.x, hz = to.z - pel.z; if (Math.hypot(hx, hz) < 0.05) { hx = rF.x; hz = rF.z; } const hn = Math.hypot(hx, hz) || 1;
+    ragFrame(r, RI.spine, RI.neck, RI.shoL, RI.shoR); const prone = rF.y < 0;      // (chest toward the ice: face down)
+    const pel = rP(r, RI.pel, new THREE.Vector3()), nk = rP(r, RI.neck, rv);
+    let hx = pel.x - nk.x, hz = pel.z - nk.z;
+    if (Math.hypot(hx, hz) < 0.05) { hx = rF.x; hz = rF.z; } const hn = Math.hypot(hx, hz) || 1;     // (facing the feet: the way they'll sit)
+    ragPose(i);                     // (first: it sets the joints and position; the heading is set after it, as it would overwrite it)
     s.x = pel.x * FT; s.y = -pel.z * FT; s.vx = s.vy = 0; s.hx = hx / hn; s.hy = -hz / hn; s.headOff = s.headOffT = 0;
-    ragPose(i);
     s.ragFrom = { P: Float32Array.from(r.P), qP: J[i].qP.clone(), qC: J[i].qC.clone() }; s.ragW = 1;
-    s.mode = 'skate'; startFall(s, i, prone ? 'prone' : 'sit'); s.st = 2; s.tm = s.fdur[2];
+    // coming round (the artist's storyboard: from face down, or from the back by sitting up), then 3 s sitting before getting up
+    // on their own, unless someone's hand is there by then
+    s.mode = 'skate'; startFall(s, i, 'sit'); s.daze = prone ? 'front' : 'back';
+    s.fdur[2] = DAZE_SEQ[s.daze][DAZE_SEQ[s.daze].length - 1][0] + DAZE_WAIT; s.waitMax = 0;
+    s.st = 2; s.tm = s.fdur[2];
+    // (the artist) whoever tried to catch them doesn't skate off: they're the one who helps them up
+    const k = r.standIn;
+    if (k >= 0 && S[k].mode === 'skate' && S[k].standFor === i) {
+      if (s.helper >= 0 && s.helper !== k) { const o = S[s.helper]; o.mode = 'skate'; o.st = 0; o.helpT = -1; }
+      const h = S[k]; h.mode = 'help'; h.st = 0; h.helpT = i; h.stay = true; h.standFor = -1; h.worried = 0; s.helper = k; r.standIn = -1;
+    }
     RAGS.splice(RAGS.indexOf(r), 1);
   }
   // found their balance: back to skating (shaken, so careful for a while), easing from the ragdoll's pose
   function ragStand(r) {
     const i = r.i, s = S[i]; ragFrame(r, RI.pel, RI.spine, RI.hipL, RI.hipR);
     const hn = Math.hypot(rF.x, rF.z) || 1;
-    s.x = r.P[0] * FT; s.y = -r.P[2] * FT; s.vx = s.vy = 0; s.hx = rF.x / hn; s.hy = -rF.z / hn; s.headOff = s.headOffT = 0;
+    const fx = rF.x / hn, fy = -rF.z / hn;
     ragPose(i);
+    s.x = r.P[0] * FT; s.y = -r.P[2] * FT; s.vx = s.vy = 0; s.hx = fx; s.hy = fy; s.headOff = s.headOffT = 0;
     s.ragFrom = { P: Float32Array.from(r.P), qP: J[i].qP.clone(), qC: J[i].qC.clone() }; s.ragW = 1;
     s.mode = 'skate'; s.st = 0; s.careful = 5 + 3 * rnd(); s.dv = -0.4;
     RAGS.splice(RAGS.indexOf(r), 1);
@@ -1594,7 +2102,7 @@ void main(){
     const j = J[i], R = s.ragFrom, bx = s.x / FT, bz = -s.y / FT, w = smooth(clamp(s.ragW, 0, 1));
     RAG_N.forEach((n, k) => { if (n !== 'headc') j[n].lerp(rv.set(R.P[3 * k] - bx, R.P[3 * k + 1], R.P[3 * k + 2] - bz), w); });
     j.qP.slerp(R.qP, w); j.qC.slerp(R.qC, w);
-    s.ragW -= dt / 0.8;
+    s.ragW -= dt / 1.0;
   }
 
   // ---- the mouse: press on a skater to take hold of the body part under the pointer (the view doesn't turn while you do)
