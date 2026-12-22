@@ -468,6 +468,7 @@ void main(){
       const f = frame(s.x, s.y), dist = RIN - f.r, helpO = s.mode === 'help' ? S[s.helpT] : null;
       let want = Math.max(P.vMin, s.v0 * (1 + s.dv)), dWant = Math.min(Math.max(s.d0 + s.dd, P.dMin), P.dMax), lat = 0;
       if (s.careful > 0) want *= 0.6;                                     // shaken after a fall, or just let go of the boards
+      if (s.stayT > 0) want *= 0.25 + 0.75 * smooth(clamp(1 - s.stayT / STAY, 0, 1));   // a couple building back up to speed together
       let ax = 0, ay = 0, avx = 0, avy = 0, nb = 0;
       const mate = (j) => (s.lead >= 0 && (j === s.lead || S[j].lead === s.lead)) || S[j].lead === i;
       // (no keeping their distance from the one they're holding: catching, carrying, setting down, steadying, or rushing under)
@@ -518,7 +519,7 @@ void main(){
       else if (s.worried > 0) s.worried -= dt;
       if (s.mode === 'fall') { dvx = 0; dvy = 0; tau = s.st === 0 ? 1.2 : (s.fallKind === 'prone' && s.st === 1 ? 0.8 : 0.45); }
       else if (s.mode === 'rest' && s.st === 1) { dvx = 0; dvy = 0; tau = 0.6; }
-      else if ((s.carrying >= 0 && S[s.carrying].mode === 'rag') || s.steadyT > 0 || s.wipeT > 0) { dvx = 0; dvy = 0; tau = 0.35; if (s.carrying >= 0 || s.steadyT > 0) { ax = 0; ay = 0; tau = 0.12; } }   // carrying their partner, steadying / being steadied, or wiping their knees
+      else if ((s.carrying >= 0 && S[s.carrying].mode === 'rag') || s.steadyT > 0 || s.wipeT > 0 || (s.stayT > 0 && s.stayWith >= 0 && S[s.stayWith].wipeT > 0)) { dvx = 0; dvy = 0; tau = 0.35; if (s.carrying >= 0 || s.steadyT > 0) { ax = 0; ay = 0; tau = 0.12; } }   // carrying their partner, steadying / being steadied, or wiping their knees
       else if (rm !== undefined) {                                        // under the one being held, as close as they can get
         const o = S[rm], rx = o.x - s.x, ry = o.y - s.y, r = Math.hypot(rx, ry) || 1, g = Math.min(12, Math.max(0, r - 2.2) * 2);
         dvx = rx / r * g; dvy = ry / r * g; tau = 0.35;
@@ -638,7 +639,7 @@ void main(){
     });
     return best;
   }
-  const WIPE = 1.6;                 // seconds spent brushing off the knees once back up (the artist)
+  const WIPE = 1.6, STAY = 5;      // brushing off the knees; a couple keeping together after one of them was down (seconds)                 // seconds spent brushing off the knees once back up (the artist)
   function startFall(s, i, kind) {
     // two ways down. 'prone': the film's beginner pitches forward and ends up flat on his stomach (0:56, 2:14); 'sit': sits down backwards
     s.mode = 'fall'; s.st = 0; s.fallKind = kind || (rnd() < 0.55 ? 'prone' : 'sit');
@@ -675,9 +676,10 @@ void main(){
       if (s.careful > 0) s.careful -= dt;
       if (s.mode === 'rag') return;                  // picked up: the ragdoll runs them
       if (s.steadyT > 0) { s.steadyT -= dt; if (s.steadyT <= 0) { s.steadyT = 0; s.steadyOf = -1; s.steadyBy = -1; } }   // steadying someone just set down
-      if (s.wipeT > 0) s.wipeT = Math.max(0, s.wipeT - dt);                                              // brushing off their knees
+      if (s.wipeT > 0) s.wipeT = Math.max(0, s.wipeT - dt);
+      if (s.stayT > 0) { s.stayT -= dt; if (s.stayT <= 0) { s.stayT = 0; s.stayWith = -1; } }                                              // brushing off their knees
       if (s.carrying >= 0 && S[s.carrying].mode !== 'rag') s.carrying = -1;
-      if (s.mode === 'skate' && (s.carrying >= 0 || s.worried > 0 || s.steadyT > 0 || s.wipeT > 0) && !s.kin) return;    // busy with their partner: no break, no wandering off
+      if (s.mode === 'skate' && (s.carrying >= 0 || s.worried > 0 || s.steadyT > 0 || s.wipeT > 0 || s.stayT > 0) && !s.kin) return;    // busy with their partner: no break, no wandering off
       if (s.mode === 'skate' && !s.kin && trips(s, i)) { ragTrip(i); return; }
       if (s.restWith >= 0) {                         // at the boards with a partner: stand close, and now and then lean in for a kiss (film 0:32)
         const L = S[s.restWith];
@@ -708,7 +710,12 @@ void main(){
             if (s.by >= 0 && !s.offered) { s.offered = true; s.tm = 0.8; return; }
           }
           s.st++;
-          if (s.st >= 5) { s.mode = 'skate'; s.st = 0; s.dv = -0.4; s.careful = 6 + 4 * rnd(); s.helper = -1; s.by = -1; s.wipeT = WIPE; }   // up again, shaken: brushes off their knees, careful for a bit
+          if (s.st >= 5) {                         // up again, shaken: brushes off their knees, careful for a bit
+            s.mode = 'skate'; s.st = 0; s.dv = -0.4; s.careful = 6 + 4 * rnd(); s.helper = -1; s.by = -1; s.wipeT = WIPE;
+            // (the artist) a couple sets off again together: the partner stays at their side, watching them, and the two of them
+            // build back up to the normal speed over STAY seconds
+            if (isGrouped(i)) for (const k of groupOf(i)) { S[k].stayT = STAY; S[k].stayWith = k === i ? -1 : i; }
+          }
           else s.tm = s.fdur[s.st];
         }
       } else if (s.mode === 'rest') {
@@ -1109,6 +1116,7 @@ void main(){
   function mustLook(s, i) {
     if (s.mode === 'rag') { const r = RAGS.find((q) => q.i === i); return r && r.state === 'caught' ? r.catcher : [Math.sin(simT * 3.1 + i) * 0.9, 0.35]; }   // picked up: looking about, and down; caught: at the catcher
     if (s.carrying >= 0) return s.carrying;
+    if (s.stayT > 0 && s.stayWith >= 0) return s.stayWith;                               // a partner just back up: watching them
     { const rm = ragMateOf(i); if (rm !== undefined) return rm; }                       // their partner picked up: eyes on them
     if (s.kin) { const hd = HOLD.find((h) => h.k && (h.a === i || h.b === i)); return hd ? (hd.a === i ? hd.b : hd.a) : null; }      // dancing: at each other
     if (s.mode === 'fall' && s.st >= 2) return s.by >= 0 ? s.by : [Math.sin(simT * 0.9 + i) * 0.8, s.fallKind === 'prone' ? -0.75 : 0.2];
@@ -1427,6 +1435,7 @@ void main(){
         const tx = o.x + jo.headc.x * FT * s.kissW - s.x, ty = o.y - jo.headc.z * FT * s.kissW - s.y, r = Math.hypot(tx, ty) || 1;      // (for a kiss: toward their head, which is out over the boards)
         face = Math.atan2(ty / r + kb * f.oy, tx / r + kb * f.ox);
       }
+      if (face === null && s.stayT > 0 && s.stayWith >= 0 && S[s.stayWith].wipeT > 0) face = Math.atan2(S[s.stayWith].y - s.y, S[s.stayWith].x - s.x);   // waiting for them to brush off
       { const rm = ragMateOf(i); if (face === null && rm !== undefined && Math.hypot(S[rm].x - s.x, S[rm].y - s.y) < 8 && !(s.carrying >= 0)) face = Math.atan2(S[rm].y - s.y, S[rm].x - s.x); }   // facing their partner up in the air
       if (face !== null) s.headOffT = wrap(face - Math.atan2(s.hy, s.hx));
       else if (!HOLD.some((h) => h.b === i && (h.ev === 'twirl' || h.ev === 'face'))) s.headOffT = 0;
@@ -2172,7 +2181,7 @@ void main(){
     const st = document.createElement('style');
     // the player can't be restyled from outside, so it is inverted (white page -> black, dark text -> white) and laid on the page in
     // difference mode (black drops out; text and controls invert whatever is behind them)
-    st.textContent = '#scPlayer{position:fixed;right:10px;bottom:10px;width:440px;height:120px;z-index:22;border:0;background:transparent;filter:invert(1) hue-rotate(180deg) contrast(1.35);mix-blend-mode:difference;opacity:0.2;transition:opacity 0.3s}#scPlayer:hover{opacity:1}';     // 80% transparent until hovered
+    st.textContent = '#scPlayer{position:fixed;right:10px;bottom:10px;width:440px;height:120px;transform:scale(0.9);transform-origin:100% 100%;z-index:22;border:0;background:transparent;filter:invert(1) hue-rotate(180deg) contrast(1.35);mix-blend-mode:difference;opacity:0.2;transition:opacity 0.3s}#scPlayer:hover{opacity:1}';     // 80% transparent until hovered
     document.head.appendChild(st);
     const ifr = document.createElement('iframe'); ifr.id = 'scPlayer'; ifr.allow = 'autoplay'; ifr.title = 'Ring of Past (chopped and screwed)';
     ifr.src = 'https://w.soundcloud.com/player/?url=' + encodeURIComponent(TRACK) + '&auto_play=true&visual=false&show_artwork=false&show_comments=false&show_reposts=false&show_teaser=false&hide_related=true&color=%23306a6a';
