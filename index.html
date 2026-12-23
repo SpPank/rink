@@ -1025,8 +1025,9 @@ void main(){
   DAZE.crouch = dazeOf([0, 0.9, 0.42], [0, -0.42, 0.9], qx(0.15), qx(-0.15), [[0.18, 0.05, 0.98], [0.05, -0.97, -0.22], [-0.18, 0.05, 0.98], [-0.05, -0.97, -0.22]], [[0.25, -0.3, 0.92], [0.1, -0.1, 0.99], [-0.25, -0.3, 0.92], [-0.1, -0.1, 0.99]]);
   // (seconds into the sitting stage, pose); after the last, held: then 3 s more before getting up (the artist)
   const DAZE_SEQ = {
-    front: [[0, 'front'], [0.4, 'front'], [1.1, 'push'], [1.9, 'side'], [2.7, 'hands'], [3.0, 'hands'], [3.6, 'up'], [4.2, 'up'], [4.8, 'head']],
-    back: [[0, 'hands'], [0.9, 'hands'], [1.5, 'up'], [2.1, 'up'], [2.7, 'head']],
+    // (no pause at 8, the artist: the hand goes straight on up to the head)
+    front: [[0, 'front'], [0.4, 'front'], [1.1, 'push'], [1.9, 'side'], [2.7, 'hands'], [3.0, 'hands'], [3.6, 'up'], [4.2, 'head']],
+    back: [[0, 'hands'], [0.9, 'hands'], [1.5, 'up'], [2.1, 'head']],
   };
   const DAZE_WAIT = 3;
   function dazePose(s, p) {
